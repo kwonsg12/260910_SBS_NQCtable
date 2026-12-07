@@ -400,6 +400,35 @@ test('editing lock keeps admin and employee from editing at the same time', asyn
   assert.equal((await f.api('/api/lock/acquire', {}, true)).status, 409, '이번엔 직원이 잡고 있으니 관리자가 막혀야 한다');
 });
 
+test('다른 사람이 편집 중이면 로그인은 되지만 조회만 된다 — 저장·취소·승인은 423', async t => {
+  const f = await fixture(t);
+  await f.login();
+  await f.save(await f.state(), true, {}, { e1: '123456' });
+  assert.equal((await f.api('/api/lock/acquire', {}, true)).status, 200);
+  await f.loginEmployee('e1', '123456');
+
+  // 조회는 된다.
+  assert.equal((await f.api('/api/state')).status, 200);
+  // 직원(잠금 없음)의 저장·본인 취소는 막힌다.
+  const state = await f.state();
+  state.excuses = [{ id: 'x1', empId: 'e1', date: '2026-10-03', reason: '조회 전용 테스트' }];
+  const blockedSave = await f.save(state);
+  assert.equal(blockedSave.status, 423);
+  assert.match(blockedSave.data.error, /시스템 관리자님이 편집 중이라 지금은 조회만/);
+  assert.equal((await f.api('/api/requests/cancel', { kind: 'request', id: 'r1' })).status, 423);
+  // 잠금을 든 관리자는 그대로 저장할 수 있다.
+  assert.equal((await f.save(await f.state(), true)).status, 200);
+
+  // 잠금이 풀리면 직원도 저장할 수 있다.
+  await f.api('/api/lock/release', {}, true);
+  assert.equal((await f.save(state)).status, 200);
+
+  // 반대로 직원이 잠금을 들면 관리자는 저장·승인 모두 조회 전용이다.
+  assert.equal((await f.api('/api/lock/acquire', {})).status, 200);
+  assert.equal((await f.save(await f.state(), true)).status, 423);
+  assert.equal((await f.api('/api/approvals/decision', { id: 'p1', approverId: 'a1', pin: '', approved: true, reason: '' }, true)).status, 423);
+});
+
 test('DEFAULT_APPROVER_* env vars seed a fallback approver so approvals never drop to zero', async t => {
   const f = await fixture(t, { ...seed(), approvers: [] }, password, {
     DEFAULT_APPROVER_NAME: '자동담당', DEFAULT_APPROVER_EMAIL: 'auto@example.invalid', DEFAULT_APPROVER_PIN: 'auto-pin-123456'

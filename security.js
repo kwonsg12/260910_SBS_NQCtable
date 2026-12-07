@@ -434,6 +434,7 @@ function createSecurity({ db, getState, setState, adminPassword = process.env.AD
       const incoming = req.body?.state;
       if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) fail(400, 'invalid state payload');
       touch(req);
+      assertNotViewOnly(req);
       const admin = isManager(req), employeeId = admin ? null : isEmployee(req);
       const next = validateSave(row?.state, incoming, admin, employeeId, admin);
       const pins = req.body.approverPins || {};
@@ -477,6 +478,7 @@ function createSecurity({ db, getState, setState, adminPassword = process.env.AD
     const { id, approverId, pin, approved, reason = '' } = req.body || {};
     if (typeof approved !== 'boolean' || typeof reason !== 'string' || reason.length > 2000 || (!approved && !reason.trim())) fail(400, '승인 여부와 반려 사유를 확인해주세요.');
     touch(req);
+    assertNotViewOnly(req);
     const admin = isManager(req);
     let approvedVersion = null;
     const result = transaction(() => {
@@ -547,6 +549,7 @@ function createSecurity({ db, getState, setState, adminPassword = process.env.AD
     touch(req);
     const employeeId = isEmployee(req);
     if (!employeeId) fail(401, '로그인이 필요합니다.');
+    assertNotViewOnly(req);
     return transaction(() => {
       const row = getState(), state = row?.state;
       const items = kind === 'request' ? state?.requests : state?.protects;
@@ -616,6 +619,15 @@ function createSecurity({ db, getState, setState, adminPassword = process.env.AD
       return { key: 'approver:' + approverId, name: name + ' 담당자' };
     }
     return null;
+  }
+  // 다른 사람이 잠금을 들고 있는 동안 로그인한 시스템 관리자·직원은 조회만 할 수 있다(저장·승인·취소 불가).
+  // 승인 담당자는 원래 근무표 편집 패널을 열 때만 잠금을 잡으므로(승인 처리는 잠금과 무관) 여기서 막지 않는다.
+  function assertNotViewOnly(req) {
+    const l = activeLock();
+    if (!l) return;
+    const who = callerKey(req);
+    if (!who || who.key.startsWith('approver:') || who.key === l.holderKey) return;
+    fail(423, `${l.holderName}님이 편집 중이라 지금은 조회만 할 수 있습니다. 편집이 끝난 뒤 다시 시도해주세요.`);
   }
   function lockStatus() {
     const l = activeLock();

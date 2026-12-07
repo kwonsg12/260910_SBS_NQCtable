@@ -31,6 +31,7 @@ function setup() {
   const enqueued = [];
   let ids = 0;
   const c = vm.createContext({
+    viewOnlyHolder: '', blockViewOnlyEdit: () => false,
     STATE: {
       employees: [{ id: 'a', name: '최도인', startDate: '2026-01-01' }], employeeOrderHistory: [], rotationAnchors: [],
       deletedEmployeesTrash: [], scheduleOverrides: {}, scheduleRanges: [], scheduleSnapshots: {},
