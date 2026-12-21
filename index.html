@@ -2340,6 +2340,18 @@
     return new Date(py, pm, lockDay, 0,0,0);
   }
   function isLocked(y,m, now){ return now >= lockMomentFor(y,m); }
+  // 그 날짜에 상일근(TC)·파견사원인가. 대근이 필요 없는 사람이다.
+  function isDayWorkerOn(emp, date){
+    return emp?.workType === 'dispatch' || ['TC', 'dispatch'].includes(workTypeAt(emp, date));
+  }
+  // 담당자 승인 없이 바로 확정되는 휴가인가(2026-12-21, 서버 security.js 의 leaveAutoConfirmError 와 같은 규칙).
+  // 상일근·파견사원 본인 휴가는 항상, 그 밖에는 휴가 날짜가 속한 달의 전달 마감일(기본 25일) 0시 전에 낸 것만.
+  function leaveAutoConfirmed(empId, startDate, chain){
+    const emp = EMPLOYEES.find(e => e.id === empId);
+    if (chain.every(c => c.empId === empId && isDayWorkerOn(emp, new Date(c.date + 'T00:00:00')))) return true;
+    const [y, m] = startDate.split('-').map(Number);
+    return !isLocked(y, m - 1, new Date());
+  }
 
   function getHolidayInfo(date){
     const ymd = fmt(date);
@@ -2965,7 +2977,8 @@
       const substitutes = error ? [] : result.chain.filter(entry => entry.empId !== employeeId);
       const rows = substitutes.map(entry => `<li>${escapeAttribute(pickLabel(entry.date))} · ${escapeAttribute(empName(entry.empId))} (${escapeAttribute(entry.label)})</li>`);
       summary.innerHTML = `<strong>${dates}</strong><br>신청자: ${name}${rows.length ? '<br>대근 배정 예정<ul>' + rows.join('') + '</ul>' : ''}`
-        + (result.noSubstitute ? '<br>자동대근 대상이 아니어서 대근자 없이 휴가만 들어갑니다.' : '');
+        + (result.noSubstitute ? '<br>자동대근 대상이 아니어서 대근자 없이 휴가만 들어갑니다.' : '')
+        + (error || !getApprovers().length ? '' : leaveAutoConfirmed(employeeId, dateKey, result.chain) ? '<br>신청하면 승인 없이 바로 확정됩니다.' : '<br>신청 마감이 지나 담당자 승인 뒤에 확정됩니다.');
       if (!error) pendingChain = {empId: employeeId, type: kind, startDate: dateKey, chain: result.chain};
     }
     requestError(error);
@@ -2989,9 +3002,10 @@
       startDate: pendingChain.startDate,
       chain: pendingChain.chain,
       submittedAt: new Date().toISOString(),
-      // 담당자가 승인하기 전까지는 'pending'. 근무표에는 예정 배정으로 이미 반영되지만,
+      // 마감 전 신청과 상일근·파견사원 휴가는 바로 'confirmed'. 그 밖에는
+      // 담당자가 승인하기 전까지 'pending'. 근무표에는 예정 배정으로 이미 반영되지만,
       // 반려되면 'cancelled'가 되어 자동으로 원상복구된다.
-      status: getApprovers().length ? 'pending' : 'confirmed'
+      status: getApprovers().length && !leaveAutoConfirmed(pendingChain.empId, pendingChain.startDate, pendingChain.chain) ? 'pending' : 'confirmed'
     };
     STATE.requests.push(req);
     pendingChain = null;
@@ -3016,7 +3030,7 @@
     saveState();
     closeScheduleRequest();
     renderAll();
-    showToast('휴가 신청이 접수되었습니다.');
+    showToast(req.status === 'pending' ? '휴가 신청이 접수되었습니다. 담당자 승인 뒤에 확정됩니다.' : '휴가가 확정되었습니다.');
   }
 
   function renderRequestList(){
