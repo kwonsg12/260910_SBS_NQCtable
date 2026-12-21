@@ -31,6 +31,7 @@ function setup(){
     '#requestMonthlyBtn': {}, '#approvalBlock': {}
   };
   const c = vm.createContext({
+    viewOnlyHolder: '', blockViewOnlyEdit: () => false,
     STATE: { monthlyApprovals: {}, versions: [], approvals: [], settings: { stationName: '관제실', notes: '비고', adminPin: 'NEVER_COPY' } },
     staff: [{ id: 'a', name: '직원', startDate: '2099-01-01' }], shift: '일',
     DEFAULT_STATION_NAME: '관제실', STORE_KEY: 'test', LOCAL_MODE: true, localSaveFailed: false, editSessionDirty: () => false,
