@@ -366,3 +366,16 @@ test('설정: 왼쪽 메뉴에서 근무표 편집 · 직원 구성을 고르고
   assert.match(script, /classList\.toggle\('is-edited'/);
   assert.match(script, /function editToneClass\(value\)/);
 });
+
+test('요약 패널 근무 표시도 표와 같은 색 규칙 (일 검정 · 야/조 색 글자 · 휴가/대근 색 면)', () => {
+  const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.match(css, /\.rail-card \.shift\.cell-일\{background:transparent;color:var\(--text\);\}/);
+  assert.match(css, /table\.grid \.shift\.cell-일\{color:var\(--text\);\}/);
+  for (const [shift, color] of [['야', '#3b3e8f'], ['조', '#7a3f80']]) {
+    assert.match(css, new RegExp(`\\.rail-card \\.shift\\.cell-${shift}\\{background:transparent;color:${color};\\}`));
+    assert.match(css, new RegExp(`table\\.grid \\.shift\\.cell-${shift}\\{color:${color};\\}`));
+  }
+  assert.match(css, /\.rail-card \.shift\.cell-휴가\{background:var\(--xl-leave\)/);
+  assert.match(css, /\.rail-card \.shift\.cell-custom\{background:var\(--xl-custom\)/);
+  assert.match(css, /table\.grid \.shift\.cell-custom::before\{[^}]*background:var\(--xl-custom\)/);
+});
