@@ -10,7 +10,7 @@
 require('dotenv').config();
 const path = require('path');
 const express = require('express');
-const { db, getState, setState } = require('./db');
+const { db, getState, setState, backupTo, getTcHolidayPolicyFrom } = require('./db');
 const { createSecurity, publicState, targets } = require('./security');
 const { readFileSync, existsSync } = require('node:fs');
 const { createHash } = require('node:crypto');
@@ -18,12 +18,15 @@ const { notifyApprovers, getBaseUrl } = require('./notifier');
 const { startDigestScheduler } = require('./digest');
 const { createWorkbook } = require('./excel-export');
 const { createMyScheduleMailer } = require('./my-schedule-mail');
+const { saveMonthlyBackup, startBackupScheduler } = require('./backup');
 
 const app = express();
 // A local HTTPS reverse proxy may forward the original protocol.
 app.set('trust proxy', 'loopback');
 const PORT = Number(process.env.PORT) || 8000;
-const security = createSecurity({ db, getState, setState });
+const tcHolidayPolicyFrom = getTcHolidayPolicyFrom();
+// 월 근무표 확정이 승인되면 서버 PC 에 엑셀·JSON 확정본을 남긴다(backup.js).
+const security = createSecurity({ db, getState, setState, onMonthlyApproved: version => saveMonthlyBackup(version) });
 const mailMySchedule = createMyScheduleMailer({ getState, security });
 // 화면 안의 <script> 만 실행을 허락한다(CSP 해시). 근무표와 교대 앱(shift/) 두 화면이다.
 // shift/ 가 없는 복사본(테스트 등)에서도 서버는 떠야 하므로 없으면 건너뛴다.
@@ -56,20 +59,26 @@ const publicFiles = new Map([
   ['/index.html', 'index.html'],
   ['/sbs-logo.png', 'sbs-logo.png'],
   // 교대 앱(NQCshift "교대온 간단"): 메일로 받은 내 근무표 CSV 를 휴대폰에서 오늘·내일·달력으로 본다.
-  // 사내망 예비 주소 http://<서버>/shift/. 메일 링크는 팀 GitHub Pages(SHIFT_APP_URL). 원본은 github.com/sbsnqc4821/NQCshift.
-  ['/shift/', 'shift/index.html'],
-  ['/shift/index.html', 'shift/index.html'],
-  ['/shift/manifest.webmanifest', 'shift/manifest.webmanifest'],
-  ['/shift/sw.js', 'shift/sw.js'],
-  ['/shift/icons/apple-touch-icon.png', 'shift/icons/apple-touch-icon.png'],
-  ['/shift/icons/icon-192.png', 'shift/icons/icon-192.png'],
-  ['/shift/icons/icon-512.png', 'shift/icons/icon-512.png'],
-  ['/shift/icons/icon-maskable-512.png', 'shift/icons/icon-maskable-512.png']
+  // 사내망 주소 http://<서버>/down/ (2026-11-27 사용자가 /shift/ 에서 바꿈, 예전 주소는 아래에서 넘겨 준다).
+  // 메일 링크는 팀 GitHub Pages(SHIFT_APP_URL). 원본은 github.com/sbsnqc4821/NQCshift. 파일은 shift/ 폴더 그대로.
+  ['/down/', 'shift/index.html'],
+  ['/down/index.html', 'shift/index.html'],
+  ['/down/manifest.webmanifest', 'shift/manifest.webmanifest'],
+  ['/down/sw.js', 'shift/sw.js'],
+  ['/down/icons/apple-touch-icon.png', 'shift/icons/apple-touch-icon.png'],
+  ['/down/icons/icon-192.png', 'shift/icons/icon-192.png'],
+  ['/down/icons/icon-512.png', 'shift/icons/icon-512.png'],
+  ['/down/icons/icon-maskable-512.png', 'shift/icons/icon-maskable-512.png']
 ]);
 app.use((req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') return next();
   // 앱 안의 상대 경로(manifest.webmanifest, icons/…)가 맞게 풀리도록 끝에 / 를 붙여 보낸다.
-  if (req.path === '/shift') return res.redirect(301, '/shift/');
+  if (req.path === '/down') return res.redirect(301, '/down/');
+  // 예전 주소(/shift/…)로 홈 화면에 추가했거나 메일 링크를 받은 사람도 새 주소로 간다.
+  if (req.path === '/shift' || req.path.startsWith('/shift/')) {
+    const rest = req.path === '/shift' ? '' : req.path.slice('/shift/'.length);
+    return res.redirect(301, '/down/' + (publicFiles.has('/down/' + rest) ? rest : ''));
+  }
   const file = publicFiles.get(req.path);
   if (!file) return next();
   res.sendFile(path.join(__dirname, file), file.endsWith('.webmanifest')
@@ -80,6 +89,8 @@ app.post('/api/auth/admin', (req, res) => res.json(security.login(req)));
 app.post('/api/auth/employee', (req, res) => res.json(security.employeeLogin(req)));
 app.post('/api/auth/employee/pin', (req, res) => res.json(security.changeEmployeePin(req)));
 app.post('/api/auth/approver', (req, res) => res.json(security.approverLogin(req)));
+// 화면에서 사용자 동작이 있으면 로그인 유지 시간을 다시 15분으로 늘린다.
+app.post('/api/auth/touch', (req, res) => res.json(security.touch(req)));
 app.post('/api/approvals/decision', (req, res) => res.json(security.decide(req)));
 app.post('/api/requests/cancel', (req, res) => res.json(security.cancelOwn(req)));
 
@@ -115,7 +126,7 @@ app.post('/api/my-schedule/mail', async (req, res, next) => {
 app.get('/api/state', (req, res) => {
   res.set('Cache-Control', 'no-store');
   const row = getState();
-  res.json({ state: row ? publicState(row.state) : null, updatedAt: row ? row.updatedAt : null, revision: row ? row.revision : 0 });
+  res.json({ state: row ? publicState(row.state) : null, updatedAt: row ? row.updatedAt : null, revision: row ? row.revision : 0, tcHolidayPolicyFrom });
 });
 
 // 검증·PIN 보호·버전 충돌 처리는 security.save가 전담한다.
@@ -157,4 +168,5 @@ app.listen(PORT, '0.0.0.0', () => {
     ? `메일 발송: ${process.env.SMTP_HOST}:${process.env.SMTP_PORT || 25}`
     : '메일 발송: 미설정 (.env에 SMTP_HOST를 넣으면 활성화됩니다)');
   startDigestScheduler();
+  startBackupScheduler({ backupTo });
 });

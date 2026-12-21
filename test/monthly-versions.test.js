@@ -22,7 +22,8 @@ function source(name){
 const names = ['monthKeyOf', 'monthlySnapshot', 'monthlySnapshotDiff', 'approvedMonthlyVersion',
   'monthlyApprovalError', 'recordMonthlyVersionChanges', 'currentMonthlyStamp',
   'requestMonthlyApproval', 'decideApproval', 'saveState',
-  'renderMonthlyApprovalStatus', 'renderMonthlyVersions', 'renderApprovalBlock', 'escapeAttribute', 'buildExportName', 'saveNotesSection'];
+  'renderMonthlyApprovalStatus', 'renderMonthlyVersions', 'renderApprovalBlock', 'escapeAttribute', 'buildExportName', 'saveNotesSection',
+  'legacyNotesMonth', 'notesFor'];
 function setup(){
   let count = 0, saves = 0;
   const fields = {
@@ -32,18 +33,20 @@ function setup(){
   const c = vm.createContext({
     STATE: { monthlyApprovals: {}, versions: [], approvals: [], settings: { stationName: '관제실', notes: '비고', adminPin: 'NEVER_COPY' } },
     staff: [{ id: 'a', name: '직원', startDate: '2099-01-01' }], shift: '일',
-    DEFAULT_STATION_NAME: '관제실', STORE_KEY: 'test', LOCAL_MODE: true, localSaveFailed: false,
+    DEFAULT_STATION_NAME: '관제실', STORE_KEY: 'test', LOCAL_MODE: true, localSaveFailed: false, editSessionDirty: () => false,
     alerts: [], securityMessages: [], actor: { id: 'boss', name: '담당' },
     adminToken: '', adminUntil: 0, approverToken: '', approverUntil: 0, approverLoginId: '',
+    approverSessionActive: () => false,
     getCurrentMonthView: () => ({ year: 2099, monthIndex: 0 }),
     getToday: () => new Date('2099-01-01T00:00:00'),
     getActiveStaff: () => c.staff,
+    scheduleGroups: (staff, year, month) => [{staff:staff.map(e=>({...e,scheduleType:'NC',scheduleDays:Array.from({length:new Date(year,month+1,0).getDate()},(_,i)=>i+1)}))}],
     isEmployeeActiveOnDate: (emp, date) => !emp.endDate || date.getDate() <= Number(emp.endDate.slice(-2)),
     getShiftForDate: () => c.shift,
     getApprovalLines: () => [{ title: '담당', name: '' }, { title: '팀장', name: '' }],
     uid: () => 'id' + ++count, $: sel => fields[sel],
     getApprovers: () => [c.actor], approverById: () => c.actor,
-    requireAdmin: () => true,
+    requireAdmin: () => true, canEditNotes: () => true, scheduleEditorName: () => '시스템 관리자',
     createApproval: value => {
       const approval = { ...value, id: 'request' + ++count, status: 'pending', approverIds: [c.actor.id] };
       c.STATE.approvals.push(approval); return approval;
@@ -51,7 +54,7 @@ function setup(){
     localStorage: { setItem: () => saves++ }, showLocalStorageStatus(){},
     renderAll(){}, showToast(){}, notify(){}, addAuditLog(){},
     alert: message => c.alerts.push(message), prompt: () => '반려 사유',
-    location: { reload(){} },
+    location: { reload(){} }, stateSync: { reload: async () => false },
     securityMessage: message => c.securityMessages.push(message),
     flushPendingState: async () => {},
     askCredential: async () => ({ secret: '123456', reason: '반려 사유' }),
@@ -100,6 +103,19 @@ test('approval request captures a detached display snapshot without credentials'
   f.c.shift = '휴가'; f.c.staff[0].name = '수정됨';
   assert.equal(approval.scheduleSnapshot.employees[0].name, '직원');
   assert.equal(approval.scheduleSnapshot.employees[0].shifts[0], '일');
+});
+test('새 확정본은 근무 형태별 표시 행과 적용일을 비교하되 이전 확정본은 그대로 호환한다', () => {
+  const {c}=setup();
+  const initial=c.monthlySnapshot('2099-01');
+  const copy=x=>JSON.parse(JSON.stringify(x));
+  const legacy=copy(initial);delete legacy.displayRows;
+  assert.equal(c.monthlySnapshotDiff(legacy,initial).length,0);
+  const changed=copy(initial);
+  changed.displayRows=[{id:'a',type:'NC',days:[1,2,3]},{id:'a',type:'TC',days:Array.from({length:28},(_,i)=>i+4)}];
+  assert.ok(c.monthlySnapshotDiff(initial,changed).some(r=>r.label==='직원 표시 순서'));
+  const moved=copy(changed);moved.displayRows[0].days.push(4);moved.displayRows[1].days.shift();
+  assert.ok(c.monthlySnapshotDiff(changed,moved).some(r=>r.label.includes('적용일')));
+  assert.equal(legacy.displayRows,undefined);
 });
 test('approved version and stamp reference exactly the requested snapshot', async () => {
   const f = setup(), approval = await f.approve();
@@ -184,7 +200,7 @@ test('snapshot covers leap months, inactive days, employee additions/removals an
   assert.equal(snapshot.employees[0].shifts.length, 29);
   assert.equal(snapshot.employees[0].shifts[15], null);
   f.c.staff = [{ id: 'b', name: '새 직원' }];
-  f.c.STATE.settings.notes = '변경';
+  f.c.STATE.monthNotes = { '2104-02': '변경' };
   const diff = f.c.monthlySnapshotDiff(snapshot, f.c.monthlySnapshot('2104-02'));
   assert.ok(diff.some(v => v.label === '비고'));
   assert.equal(diff.filter(v => v.label.startsWith('직원 구성')).length, 2);
@@ -206,7 +222,7 @@ test('PDF filename reflects actual approval rather than the calendar deadline', 
 });
 test('saving notes refreshes status and removes the current-table approval stamp immediately', async () => {
   const f = setup(); await f.approve();
-  f.fields['#scheduleNotesInput'] = { value: '변경된 비고' };
+  f.fields['#scheduleNotesInput'] = { value: '변경된 비고', dataset: { monthKey: '2099-01' } };
   f.c.saveNotesSection();
   assert.match(f.fields['#monthlyApprovalStatus'].textContent, /재확정 필요/);
   assert.match(f.fields['#approvalBlock'].innerHTML, /재확정 필요/);

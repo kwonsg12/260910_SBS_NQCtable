@@ -29,7 +29,7 @@ function seed() {
 }
 async function fixture(t, initial = seed(), adminPassword = password, extraEnv = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'nqc-security-'));
-  for (const file of ['server.js', 'excel-export.js', 'my-schedule-mail.js', 'db.js', 'security.js', 'activityLog.js', 'notifier.js', 'digest.js', 'index.html', 'sbs-logo.png']) copyFileSync(path.join(root, file), path.join(dir, file));
+  for (const file of ['server.js', 'excel-export.js', 'my-schedule-mail.js', 'db.js', 'security.js', 'activityLog.js', 'employeeNames.js', 'backup.js', 'notifier.js', 'digest.js', 'index.html', 'sbs-logo.png']) copyFileSync(path.join(root, file), path.join(dir, file));
   if (initial) {
     const db = new DatabaseSync(path.join(dir, 'geunmupyo.db'));
     db.exec('CREATE TABLE kv_store (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)');
@@ -98,7 +98,7 @@ test('legacy secrets migrate to salted hashes; API and static paths do not discl
   const row = db.prepare('SELECT * FROM approval_credentials WHERE id=?').get('a1');
   assert.equal(row.hash.length, 64);
   assert.notEqual(row.hash, '123456');
-  const stored = db.prepare('SELECT value FROM kv_store').get().value;
+  const stored = db.prepare("SELECT value FROM kv_store WHERE key = 'schedule_state'").get().value;
   assert.ok(!stored.includes('nested-pin'));
   db.close();
   for (const url of ['/geunmupyo.db', '/.env', '/security.js', '/server.js', '/package.json', '/%67eunmupyo.db']) assert.equal((await f.api(url)).status, 404, url);
@@ -248,6 +248,27 @@ test('approving a monthly request with a schedule snapshot stores a versioned co
   assert.equal(versions[0].snapshot.notes, '');
 });
 
+test('서버는 켤 때 오늘 DB 사본을 만들고, 월 확정이 승인되면 확정본을 backups/monthly 에 남긴다', async t => {
+  const state = seed();
+  const snapshot = { monthKey: '2026-10', stationName: '관제실', notes: '', approvalLines: [], employees: [] };
+  state.approvals.push({ id: 'month1', type: 'monthly', refId: '2026-10', requestedBy: null, approverIds: ['a1'], status: 'pending', scheduleSnapshot: snapshot, baseVersionId: null });
+  const f = await fixture(t, state);
+  const daily = readdirSync(path.join(f.dir, 'backups', 'daily'));
+  assert.equal(daily.length, 1);
+  assert.match(daily[0], /^geunmupyo-\d{4}-\d{2}-\d{2}\.db$/);
+  assert.equal((await f.api('/api/approvals/decision', { id: 'month1', approverId: 'a1', pin: '123456', approved: true })).status, 200);
+  const monthlyDir = path.join(f.dir, 'backups', 'monthly');
+  let files = [];
+  for (let i = 0; i < 100 && !files.length; i++) {
+    try { files = readdirSync(monthlyDir); } catch {}
+    if (!files.length) await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  // 이 스냅샷에는 엑셀 데이터가 없으므로 JSON 만 남는다(엑셀 생성은 backup.test.js 에서 확인).
+  assert.equal(files.length, 1);
+  assert.match(files[0], /^2026-10_확정1차_\d{8}-\d{4}\.json$/);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(monthlyDir, files[0]), 'utf8')).snapshot, snapshot);
+});
+
 test('existing version history cannot be edited or removed through the generic save endpoint', async t => {
   const state = seed();
   state.versions = [{ id: 'v1', kind: 'monthly-approved', monthKey: '2026-10', number: 1, snapshot: { notes: 'first' } }];
@@ -302,17 +323,31 @@ test('승인함: 근무자는 내 신청만, 담당자 화면에서만 다른 �
   const escape = script.slice(script.indexOf('  function escapeAttribute'), script.indexOf('  function isStandardShift'));
   const own = script.slice(script.indexOf('  function renderOwnApprovalInbox'), script.indexOf('  function renderApprovalInbox'));
   const render = script.slice(script.indexOf('  function renderApprovalInbox'), script.indexOf('  function renderApprovalHistory'));
+  const cancelHelpers = script.slice(script.indexOf('  function pendingLeaveCancel'), script.indexOf('  function createApproval'));
+  const dayWorker = script.slice(script.indexOf('  function isDayWorkerOn'), script.indexOf('  // 담당자 승인 없이 바로 확정되는 휴가인가'));
+  const fmt = d => d.toISOString().slice(0, 10);
   function run(employee, locked = '') {
     const nodes = { '#approvalActorSelect': { value: '', dataset: locked ? { lockedApprover: locked } : {} }, '#approvalActorPick': { hidden: true }, '#approvalList': {}, '#activityApprovalCount': {}, '#approveTitle': {}, '#approveSubtitle': {} };
-    const context = vm.createContext({ $: selector => nodes[selector], STATE: { approvals, requests: [{ id: 'r1', empId: 'e1', startDate: '2099-01-01', status: 'pending', submittedAt: 'x' }], protects: [] }, getApprovers: () => [{ id: 'a', name: '팀장' }, { id: 'b', name: '부장' }, { id: 'c', name: '무관' }], activityViewer: () => ({ admin: false, employee }), approverName: id => id, APPROVAL_TYPE_LABEL: { leave: '휴가' } });
-    vm.runInContext(escape + own + render + '\nrenderApprovalInbox();', context);
+    const requests = [
+      { id: 'r1', empId: 'e1', startDate: '2099-01-01', status: 'pending', submittedAt: 'x' },
+      { id: 'r2', empId: 'e1', startDate: '2099-02-01', status: 'confirmed', submittedAt: 'w' },
+      { id: 'r3', empId: 'e1', startDate: '2000-01-01', status: 'confirmed', submittedAt: 'v' },
+      { id: 'r4', empId: 'tc', startDate: '2099-02-01', status: 'confirmed', submittedAt: 'u', chain: [{ date: '2099-02-01', empId: 'tc', shift: '휴가' }] }
+    ];
+    const context = vm.createContext({ $: selector => nodes[selector], STATE: { approvals, requests, protects: [] }, getApprovers: () => [{ id: 'a', name: '팀장' }, { id: 'b', name: '부장' }, { id: 'c', name: '무관' }], EMPLOYEES: [{ id: 'e1', workType: 'NC' }, { id: 'tc', workType: 'TC' }], workTypeAt: emp => emp?.workType, activityViewer: () => ({ admin: false, employee }), approverName: id => id, APPROVAL_TYPE_LABEL: { leave: '휴가' }, fmt, getToday: () => new Date('2026-11-27T00:00:00Z') });
+    vm.runInContext(escape + dayWorker + cancelHelpers + own + render + '\nrenderApprovalInbox();', context);
     return nodes;
   }
+  // 상일근 확정 휴가는 승인 없이 취소되므로 버튼 문구가 다르다.
+  assert.match(run('tc')['#approvalList'].innerHTML, /data-id="r4">휴가 취소</);
   // 근무자로 로그인: 다른 사람 신청은 보이지 않고 내 신청만 보인다.
   let nodes = run('e1');
   assert.equal(nodes['#approvalActorPick'].hidden, true);
   assert.doesNotMatch(nodes['#approvalList'].innerHTML, /다른 사람 휴가|B 담당 휴가/);
   assert.match(nodes['#approvalList'].innerHTML, /data-id="r1"/);
+  // 확정 휴가: 앞으로의 날짜만 [취소 신청] 버튼이 있다.
+  assert.match(nodes['#approvalList'].innerHTML, /data-id="r2">취소 신청</);
+  assert.doesNotMatch(nodes['#approvalList'].innerHTML, /data-id="r3"/);
   assert.equal(nodes['#approveTitle'].textContent, '내 신청');
   // 담당자 화면(직원 로그인 없음): 전체 승인 대기 건과 담당자 선택칸이 보인다.
   nodes = run('');
@@ -344,7 +379,7 @@ test('editing lock keeps admin and employee from editing at the same time', asyn
   await f.login();
   const acquired = await f.api('/api/lock/acquire', {}, true);
   assert.equal(acquired.status, 200);
-  assert.equal(acquired.data.holderName, '관리자');
+  assert.equal(acquired.data.holderName, '시스템 관리자');
   assert.equal((await f.api('/api/lock')).data.locked, true);
 
   // 관리자 인증으로 직원 PIN을 등록해야 직원 로그인을 테스트할 수 있다.
