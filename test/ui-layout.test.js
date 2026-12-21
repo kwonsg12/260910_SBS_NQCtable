@@ -376,4 +376,6 @@ test('요약 패널 근무 표시도 표와 같은 색 규칙 (일 검정 · 야
     assert.match(css, new RegExp(`table\\.grid \\.shift\\.cell-${shift}\\{color:${color};\\}`));
   }
   assert.match(css, /\.rail-card \.shift\.cell-휴가\{background:var\(--xl-leave\)/);
+  assert.match(css, /\.rail-card \.shift\.cell-custom\{background:var\(--xl-custom\)/);
+  assert.match(css, /table\.grid \.shift\.cell-custom::before\{[^}]*background:var\(--xl-custom\)/);
 });
