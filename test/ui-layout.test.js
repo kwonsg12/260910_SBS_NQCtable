@@ -108,13 +108,12 @@ test('엑셀 양식 근무표: 묶음은 엑셀 내보내기와 같은 NC/TC 기
   assert.match(script, /scheduleGroups\(getActiveStaff\(year, monthIndex\), year, monthIndex\)\.forEach/);
 });
 
-test('엑셀 양식 근무표: 머리줄 두 줄, 오늘 강조 없음, 비고는 표에 붙은 칸 + 근무 시간 줄', () => {
+test('엑셀 양식 근무표: 머리줄 두 줄, 비고는 표에 붙은 칸 + 근무 시간 줄', () => {
   const start = script.indexOf('  function renderScheduleTab(');
   const fn = script.slice(start, script.indexOf('\n  }\n', start));
   assert.match(fn, /<tr class="row-date"><th class="corner xl-sticky" colspan="2" rowspan="2">구분<\/th>/);
   assert.match(fn, /<tr class="row-week">/);
   assert.match(fn, /info \? shortHolidayName\(info\.name\) : WEEKDAY_KO/, '요일 줄에 휴일이면 (줄인) 휴일 이름');
-  assert.ok(!/is-today|'오늘'/.test(fn), '오늘 강조는 넣지 않는다');
   assert.match(fn, /data-request-date=/, '내 칸 눌러 신청하기는 그대로');
   assert.match(fn, /getScheduleRange/);
   assert.match(fn, /cell-protected/);
@@ -378,4 +377,68 @@ test('요약 패널 근무 표시도 표와 같은 색 규칙 (일 검정 · 야
   assert.match(css, /\.rail-card \.shift\.cell-휴가\{background:var\(--xl-leave\)/);
   assert.match(css, /\.rail-card \.shift\.cell-custom\{background:var\(--xl-custom\)/);
   assert.match(css, /table\.grid \.shift\.cell-custom::before\{[^}]*background:var\(--xl-custom\)/);
+});
+
+// 실제 renderScheduleTab 을 돌려 표 HTML 을 얻는다. 직원 a 는 평소 근무, b 는 range 기간이 한 칸으로 합쳐져 있다.
+function renderGrid({ today, month = 11, holidays = {}, range = null }) {
+  const pick = name => { const s = script.indexOf('  function ' + name + '('); return script.slice(s, script.indexOf('\n  }\n', s) + 5); };
+  const table = {}, fmt = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const days = Array.from({ length: new Date(2026, month + 1, 0).getDate() }, (_, i) => i + 1);
+  const noop = () => {};
+  const context = vm.createContext({
+    renderedTodayKey: '', employeeToken: '', employeeUntil: 0, employeeId: '', WEEKDAY_KO: ['일', '월', '화', '수', '목', '금', '토'], fmt,
+    $: selector => selector === '#scheduleTable' ? table : {}, getCurrentMonthView: () => ({ year: 2026, monthIndex: month }), setCurrentMonthView: noop,
+    renderMonthlyApprovalStatus: noop, renderApprovalBlock: noop, renderNotesSection: noop, renderPersonFilters: noop, renderSheetHint: noop, renderScheduleRail: noop,
+    getToday: () => new Date(today + 'T00:00:00'), isLocked: () => false, lockMomentFor: () => new Date(2026, 10, 25),
+    getHolidayInfo: d => holidays[fmt(d)] ? { name: holidays[fmt(d)] } : null, shortHolidayName: name => name, escapeAttribute: String,
+    getActiveStaff: () => [], focusedEmployeeId: () => '', scheduleGroups: () => [{ label: 'NC', staff: ['a', 'b'].map(id => ({ id, name: id, scheduleType: 'NC', scheduleDays: days })) }],
+    getScheduleRange: (id, d) => id === 'b' && range && range.startDate <= fmt(d) && fmt(d) <= range.endDate ? range : null,
+    effectiveShift: () => '일', isSubstituteShift: () => false, isStandardShift: () => true, isProtectedOn: () => false
+  });
+  vm.runInContext(pick('renderScheduleTab') + '\nrenderScheduleTab();', context);
+  const row = id => table.innerHTML.match(new RegExp(`<tr[^>]*data-staff-id="${id}"[\\s\\S]*?</tr>`))[0];
+  return { html: table.innerHTML, head: table.innerHTML.match(/<thead>[\s\S]*<\/thead>/)[0], row, renderedTodayKey: context.renderedTodayKey };
+}
+const count = (text, re) => (text.match(re) || []).length;
+
+test('오늘 세로줄: 이번 달의 오늘 열에만 표시하고 다른 달에는 없다', () => {
+  const grid = renderGrid({ today: '2026-12-21' });
+  assert.equal(count(grid.head, /is-today/g), 2, '날짜 줄과 요일 줄');
+  assert.match(grid.head, /<th class="day-weekday is-today"[^>]*aria-current="date"[^>]*><span class="today-num">21<\/span><\/th>/);
+  assert.match(grid.head, /<span class="today-label">오늘<\/span><span class="today-weekday">월<\/span>/);
+  for (const id of ['a', 'b']) assert.equal(count(grid.row(id), /is-today/g), 1);
+  assert.equal(grid.renderedTodayKey, '2026-12-21');
+  assert.ok(!/is-today|today-/.test(renderGrid({ today: '2026-12-21', month: 10 }).html));
+});
+test('오늘 세로줄: 휴일이면 휴일 이름을 두고, 오늘에 걸친 병합 칸에는 줄을 긋지 않는다', () => {
+  const holiday = renderGrid({ today: '2026-12-25', holidays: { '2026-12-25': '성탄절' } });
+  assert.equal(count(holiday.head, /is-today/g), 2);
+  assert.ok(!holiday.head.includes('오늘') && holiday.head.includes('성탄절'));
+  const merged = renderGrid({ today: '2026-12-21', range: { startDate: '2026-12-20', endDate: '2026-12-22' } });
+  assert.equal(count(merged.row('b'), /is-today/g), 0);
+  assert.equal(count(merged.row('a'), /is-today/g), 1);
+  // 병합이 오늘 시작해도 합쳐진 칸 전체에 줄이 생기면 안 된다.
+  assert.equal(count(renderGrid({ today: '2026-12-21', range: { startDate: '2026-12-21', endDate: '2026-12-23' } }).row('b'), /is-today/g), 0);
+});
+test('오늘 세로줄: 화면에서만 보이고 인쇄에는 요일이 그대로 나온다', () => {
+  const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
+  const block = css.match(/@media screen\{\s*\/\* 오늘 세로줄[\s\S]*?\n  \}/)[0];
+  assert.match(block, /\.is-today/);
+  assert.match(block, /\.today-weekday\{display:none;\}/);
+  const rest = css.replace(block, '');
+  assert.ok(!/\.is-today|\.today-num/.test(rest), '화면 전용 구역 밖에는 표시가 없다');
+  assert.match(rest, /\.today-label\{display:none;\}/);
+});
+test('자정이 지나면 표를 한 번만 다시 그리고, 입력 중이면 끝날 때까지 미룬다', () => {
+  const s = script.indexOf('  function refreshTodayColumn('), fn = script.slice(s, script.indexOf('\n  }\n', s) + 5);
+  let today = '2026-12-21', draws = 0, active = null;
+  const context = vm.createContext({ renderedTodayKey: '2026-12-21', fmt: v => v, getToday: () => today,
+    document: { get activeElement() { return active; } }, renderScheduleTab() { draws++; context.renderedTodayKey = today; } });
+  vm.runInContext(fn, context);
+  context.refreshTodayColumn(); assert.equal(draws, 0);
+  today = '2026-12-22'; active = { closest: () => true };
+  context.refreshTodayColumn(); assert.equal(draws, 0);
+  active = { closest: selector => selector.includes('select') || null }; // 연·월 선택 상자에 포커스가 남아 있어도 옮긴다
+  context.refreshTodayColumn(); context.refreshTodayColumn(); assert.equal(draws, 1);
+  assert.match(script, /async function updateLiveClock\(\)\{\n    refreshTodayColumn\(\);/);
 });
