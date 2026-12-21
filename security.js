@@ -557,6 +557,7 @@ function createSecurity({ db, getState, setState, adminPassword = process.env.AD
       // 확정된 휴가는 바로 지우지 않고 '취소 신청'을 담당자 승인함에 올린다. 승인되면 decide()가 취소한다.
       // 담당자가 한 명도 없으면(신청도 승인 없이 확정되는 구성) 바로 취소한다.
       const confirmedLeave = kind === 'request' && item.status === 'confirmed';
+      const confirmedProtect = kind === 'protect' && item.status === 'approved';
       if (confirmedLeave) {
         if (String(item.startDate) < kstToday()) fail(409, '이미 지난 휴가는 취소할 수 없습니다.');
         if (state.approvals?.some(a => a.type === 'leave-cancel' && a.refId === id && a.status === 'pending')) fail(409, '이미 취소 승인을 기다리고 있습니다.');
@@ -577,6 +578,9 @@ function createSecurity({ db, getState, setState, adminPassword = process.env.AD
           activityLog.logCancelRequest(state, item);
           return { ok: true, pendingApproval: true, approvalId: approval.id };
         }
+      } else if (confirmedProtect) {
+        // 확정된 비번 보장은 풀어야 할 대근 배정이 없으므로 담당자 승인 없이 바로 취소한다(2026-12-21).
+        if (String(item.date) < kstToday()) fail(409, '이미 지난 비번 보장은 취소할 수 없습니다.');
       } else if (item.status !== 'pending') fail(409, '이미 처리되었거나 취소할 수 없는 상태입니다.');
       item.status = 'cancelled';
       item.cancelledAt = at;
@@ -586,7 +590,7 @@ function createSecurity({ db, getState, setState, adminPassword = process.env.AD
       state.auditLogs ||= [];
       state.auditLogs.unshift({
         id: 'cancel_' + randomBytes(12).toString('hex'),
-        action: kind === 'request' ? '휴가 신청 본인 취소' : '비번 보장 신청 본인 취소',
+        action: kind === 'request' ? '휴가 신청 본인 취소' : confirmedProtect ? '비번 보장 본인 취소' : '비번 보장 신청 본인 취소',
         details: { id, empId: employeeId }, at
       });
       persist(state, row);

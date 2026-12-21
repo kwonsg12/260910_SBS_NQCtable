@@ -2370,9 +2370,16 @@
   function isActiveProtection(protection){
     return protection.status !== 'rejected' && protection.status !== 'cancelled';
   }
+  // 비번 보장은 교대근무(NC)에만 뜻이 있다. 상일근(TC)·파견사원은 대근에 배정되지 않는다.
+  // 교대 예정일 때 신청해 둔 보장은 인계 취소·TC 전환 뒤에도 기록으로 남으므로, 그 날짜의 근무 형태로 적용 여부를 판단한다.
+  function isProtectionApplicable(empId, date){
+    const employee = EMPLOYEES.find(e => e.id === empId);
+    // 완전 삭제된 직원은 근무 형태를 알 수 없으므로 지난 기록을 그대로 보여 준다.
+    return !employee || workTypeOf(employee, date) === 'NC';
+  }
   function isProtectedOn(empId, date){
     const value = fmt(date);
-    return STATE.protects.some(p => p.empId === empId && p.date === value && isActiveProtection(p));
+    return STATE.protects.some(p => p.empId === empId && p.date === value && isActiveProtection(p)) && isProtectionApplicable(empId, date);
   }
 
   // 대근자 후보 찾기.
@@ -2470,7 +2477,8 @@
     const horizonError = requestHorizonError(date);
     if (horizonError) return horizonError;
     if (effectiveShift(empId, date) !== 'O') return '본인이 비번(O)인 날짜만 보장 신청할 수 있습니다.';
-    if (isProtectedOn(empId, date)) return '이미 비번 보장을 신청한 날짜입니다.';
+    if (!isProtectionApplicable(empId, date)) return '비번 보장은 교대근무(NC)인 날짜에만 신청할 수 있습니다. 상일근·파견사원은 대근에 배정되지 않습니다.';
+    if (isProtectedOn(empId, date)) return '이미 비번 보장을 신청한 날짜입니다. 취소하려면 근무표 활동 → 승인함의 내 신청에서 [보장 취소]를 눌러주세요.';
     return '';
   }
 
@@ -3041,8 +3049,9 @@
     const item = (kind === 'request' ? STATE.requests : STATE.protects).find(entry => entry.id === id);
     if (!item || item.empId !== employeeId) return;
     const confirmedLeave = kind === 'request' && item.status === 'confirmed';
-    if (confirmedLeave ? !leaveCancellable(item) : item.status !== 'pending') return;
-    const question = !confirmedLeave ? '승인 대기 중인 신청을 취소할까요?'
+    if (kind === 'request' ? !leaveCancellable(item) : !protectCancellable(item)) return;
+    const question = kind === 'protect' && item.status === 'approved' ? `${item.date} 비번 보장을 취소할까요?\n(취소하면 이 날 대근에 배정될 수 있습니다)`
+      : !confirmedLeave ? '승인 대기 중인 신청을 취소할까요?'
       : getApprovers().length ? '확정된 휴가입니다. 담당자에게 취소 신청을 올릴까요?\n(승인되면 휴가와 대근 배정이 함께 풀립니다)'
       : '확정된 휴가를 취소할까요?\n(휴가와 대근 배정이 함께 풀립니다)';
     if (!confirm(question)) return;
@@ -3060,7 +3069,7 @@
         const approval = STATE.approvals.find(a => a.id === result.approvalId);
         if (approval) sendServerNotification(approval, findApproversFor());
         showToast('취소 신청을 올렸습니다. 담당자가 승인하면 휴가가 취소됩니다.');
-      } else showToast('신청을 취소했습니다.');
+      } else showToast(kind === 'protect' ? '비번 보장을 취소했습니다.' : '신청을 취소했습니다.');
     } catch (error) {
       if (await stateSync?.reload()) renderAll();
       showToast(error.message, 'warn');
@@ -3115,12 +3124,13 @@
       const statusTag = p.status === 'pending' ? '<span class="tag warn">승인 대기</span>'
         : p.status === 'rejected' ? '<span class="tag leave">반려됨</span>'
         : p.status === 'cancelled' ? '<span class="tag muted">취소됨</span>'
+        : !isProtectionApplicable(p.empId, new Date(p.date + 'T00:00:00')) ? '<span class="tag muted">적용 안 됨(교대근무 아님)</span>'
         : '<span class="tag ok">확정</span>';
-      const cancellable = p.status === 'pending';
+      const cancellable = protectCancellable(p);
       return `<div class="list-item">${statusTag}<b>${escapeAttribute(empName(p.empId))}</b> · ${escapeAttribute(p.date)}
         ${p.reason ? `<div class="meta">사유: ${escapeAttribute(p.reason)}</div>` : ''}
         <div class="meta">${new Date(p.submittedAt).toLocaleString('ko-KR')} 신청</div>
-        ${cancellable && employee === p.empId ? `<div class="row" style="margin-top:6px;"><button class="btn ghost" data-security-action="cancel-protect" data-id="${escapeAttribute(p.id)}">신청 취소</button></div>` : ''}
+        ${cancellable && employee === p.empId ? `<div class="row" style="margin-top:6px;"><button class="btn ghost" data-security-action="cancel-protect" data-id="${escapeAttribute(p.id)}">${p.status === 'approved' ? '보장 취소' : '신청 취소'}</button></div>` : ''}
       </div>`;
     }).join('');
   }
@@ -3231,6 +3241,11 @@
   function leaveCancellable(r){
     if (r.status === 'pending') return true;
     return r.status === 'confirmed' && r.startDate >= fmt(getToday()) && !pendingLeaveCancel(r.id);
+  }
+
+  // 확정된 비번 보장도 오늘 이후 날짜면 본인이 승인 없이 바로 취소할 수 있다(서버 cancelOwn 과 같은 기준).
+  function protectCancellable(p){
+    return p.status === 'pending' || (p.status === 'approved' && p.date >= fmt(getToday()));
   }
 
   function createApproval({type, refId, requestedBy, title, summary}){
@@ -3355,9 +3370,10 @@
       const cancelWaiting = item.kind === 'request' && item.status === 'confirmed' && pendingLeaveCancel(item.id);
       const status = item.status === 'pending' ? '승인 대기'
         : cancelWaiting ? '취소 승인 대기'
-        : item.cancelledAt ? '취소됨' : ['cancelled', 'rejected'].includes(item.status) ? '반려' : '확정';
-      const canCancel = item.kind === 'request' ? leaveCancellable(item) : item.status === 'pending';
-      const buttonLabel = item.status === 'confirmed' ? '취소 신청' : '신청 취소';
+        : item.cancelledAt ? '취소됨' : ['cancelled', 'rejected'].includes(item.status) ? '반려'
+        : item.kind === 'protect' && !isProtectionApplicable(item.empId, new Date(item.date + 'T00:00:00')) ? '적용 안 됨(교대근무 아님)' : '확정';
+      const canCancel = item.kind === 'request' ? leaveCancellable(item) : protectCancellable(item);
+      const buttonLabel = item.status === 'confirmed' ? '취소 신청' : item.status === 'approved' ? '보장 취소' : '신청 취소';
       return `<article class="approval-card"><div class="approval-card-head">
         <span class="tag ${item.status === 'pending' || cancelWaiting ? 'warn' : status === '확정' ? 'ok' : 'muted'}">${status}</span>
         <b>${type} · ${escapeAttribute(item.date)}</b>${item.enteredBy === 'admin' ? '<small class="muted">관리자 입력</small>' : ''}</div>

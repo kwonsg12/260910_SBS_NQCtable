@@ -13,7 +13,7 @@ function source(name) {
   return script.slice(start, end < 0 ? undefined : end);
 }
 const functions = ['fmt', 'addDays', 'empName', 'isEmployeeActiveOnDate',
-  'isActiveProtection', 'isProtectedOn', 'findByBaseShift', 'substituteNote', 'buildChain',
+  'isActiveProtection', 'isProtectionApplicable', 'isProtectedOn', 'findByBaseShift', 'substituteNote', 'buildChain',
   'protectCountInMonth', 'requestHorizonError', 'protectionRequestError', 'confirmChain', 'submitProtect'];
 const d0 = '2099-01-31', d1 = '2099-02-01';
 const date = value => new Date(value + 'T00:00:00');
@@ -27,6 +27,7 @@ function setup() {
     employeeId: 'b', pendingChain: null, pendingProtection: { empId: 'b', dateKey: d0 }, alerts: [], approvals: [],
     getToday: () => date('2099-01-01'),
     isRoutineWorker: employee => employee.routine !== false,
+    workTypeOf: () => 'NC',
     effectiveShift: (id, day) => shifts[id]?.[day.getMonth() === 0 ? 0 : 1],
     $: selector => fields[selector],
     uid: () => 'request' + saves,
