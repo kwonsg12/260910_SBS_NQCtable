@@ -147,6 +147,34 @@ function validateStaffHistory(old, next) {
     if (previousPeriods.some(p => p.startDate <= today && !periods.some(q => equal(p, q)))) fail(409, '이미 시작된 적응기간은 변경할 수 없습니다.');
   }
 }
+// 휴가가 담당자 승인 없이 바로 확정될 수 있는지 본다(2026-12-21). 안 되면 이유를, 되면 ''를 돌려준다.
+//  · 휴가 날짜가 속한 달의 전달 마감일(settings.lockDay, 기본 25일) 0시 전에 낸 신청
+//  · 또는 상일근(TC)·파견사원 본인 휴가 — 대근이 없으므로 마감과 상관없다.
+// index.html 의 leaveAutoConfirmed 와 같은 규칙이다.
+const LEAVE_DEADLINE_GRACE_MS = 5 * 60 * 1000; // 자정 직전 신청의 저장 지연·PC 시계 오차 허용
+function dayWorkerOn(emp, date) {
+  if (emp?.workType === 'dispatch') return true;
+  const change = (Array.isArray(emp?.workTypeChanges) ? emp.workTypeChanges : [])
+    .filter(c => c && validStaffDate(c.from) && ['NC', 'TC', 'dispatch'].includes(c.workType) && c.from <= date)
+    .sort((a, b) => a.from !== b.from ? (a.from < b.from ? -1 : 1) : (String(a.at) < String(b.at) ? -1 : 1)).pop();
+  return ['TC', 'dispatch'].includes(change ? change.workType : emp?.workType);
+}
+// 상일근(TC)·파견사원 본인 휴가만 있는 건인가. 풀거나 채울 대근이 없으므로 신청도 취소도 승인 없이 처리한다.
+function isDayWorkerLeave(state, req) {
+  const emp = list(state, 'employees').find(e => e.id === req.empId);
+  return Array.isArray(req.chain) && req.chain.length > 0 && req.chain.every(c => c.empId === req.empId && dayWorkerOn(emp, c.date));
+}
+function leaveAutoConfirmError(state, req) {
+  const employees = list(state, 'employees');
+  if (!validStaffDate(req.startDate) || req.startDate < kstToday()) return '지난 날짜에는 휴가를 신청할 수 없습니다.';
+  const nextDay = new Date(Date.parse(req.startDate) + 86400000).toISOString().slice(0, 10);
+  if (!req.chain.some(c => c?.empId === req.empId && c.date === req.startDate && c.shift === '휴가')
+    || req.chain.some(c => ![req.startDate, nextDay].includes(c?.date) || !employees.some(e => e.id === c.empId))) return '휴가·대근 배정을 확인해주세요.';
+  if (isDayWorkerLeave(state, req)) return '';
+  const [year, month] = req.startDate.split('-').map(Number);
+  const deadline = Date.UTC(year, month - 2, Number(state.settings.lockDay) || 25) - 9 * 60 * 60 * 1000; // 한국 시간 0시
+  return Date.now() < deadline + LEAVE_DEADLINE_GRACE_MS ? '' : '신청 마감이 지나 담당자 승인이 필요합니다. 새로고침 후 다시 신청해주세요.';
+}
 function validateSave(previous, incoming, admin, employeeId = null, scheduleEditor = false) {
   validateTree(incoming);
   const next = publicState(incoming), old = publicState(previous || {});
@@ -201,9 +229,13 @@ function validateSave(previous, incoming, admin, employeeId = null, scheduleEdit
       if (!employeeId) fail(401, '로그인 후 신청할 수 있습니다.');
       if (req.empId !== employeeId) fail(403, '본인 명의로만 신청할 수 있습니다.');
     }
-    const expected = req.enteredBy === 'admin' ? 'confirmed' : (list(next, 'approvers').length ? 'pending' : 'confirmed');
-    if (req.status !== expected) fail(403, '휴가 승인 결과를 직접 지정할 수 없습니다.');
     if (!Array.isArray(req.chain) || !/^\d{4}-\d{2}-\d{2}$/.test(req.startDate)) fail(400, '휴가 신청 형식을 확인해주세요.');
+    // 담당자가 있으면 승인 대기가 기본이고, 자동 확정 조건을 만족할 때만 확정 상태를 받는다.
+    const needsApproval = req.enteredBy !== 'admin' && list(next, 'approvers').length > 0;
+    if (req.status === 'confirmed' && needsApproval) {
+      const reason = leaveAutoConfirmError(next, req);
+      if (reason) fail(403, '휴가 승인 결과를 직접 지정할 수 없습니다. ' + reason);
+    } else if (req.status !== (needsApproval ? 'pending' : 'confirmed')) fail(403, '휴가 승인 결과를 직접 지정할 수 없습니다.');
   }
   const counted = [...list(old, 'protects')];
   for (const req of added('protects')) {
@@ -555,13 +587,14 @@ function createSecurity({ db, getState, setState, adminPassword = process.env.AD
       if (item.empId !== employeeId) fail(403, '본인 신청만 취소할 수 있습니다.');
       const at = new Date().toISOString();
       // 확정된 휴가는 바로 지우지 않고 '취소 신청'을 담당자 승인함에 올린다. 승인되면 decide()가 취소한다.
-      // 담당자가 한 명도 없으면(신청도 승인 없이 확정되는 구성) 바로 취소한다.
+      // 담당자가 한 명도 없거나(신청도 승인 없이 확정되는 구성) 상일근·파견사원 본인 휴가면 바로 취소한다(2026-12-21).
       const confirmedLeave = kind === 'request' && item.status === 'confirmed';
+      const confirmedProtect = kind === 'protect' && item.status === 'approved';
       if (confirmedLeave) {
         if (String(item.startDate) < kstToday()) fail(409, '이미 지난 휴가는 취소할 수 없습니다.');
         if (state.approvals?.some(a => a.type === 'leave-cancel' && a.refId === id && a.status === 'pending')) fail(409, '이미 취소 승인을 기다리고 있습니다.');
         const approverIds = targets(state);
-        if (approverIds.length) {
+        if (approverIds.length && !isDayWorkerLeave(state, item)) {
           state.approvals ||= [];
           const name = employeeName(state, item.empId, item.empId);
           const approval = {
@@ -577,6 +610,9 @@ function createSecurity({ db, getState, setState, adminPassword = process.env.AD
           activityLog.logCancelRequest(state, item);
           return { ok: true, pendingApproval: true, approvalId: approval.id };
         }
+      } else if (confirmedProtect) {
+        // 확정된 비번 보장은 풀어야 할 대근 배정이 없으므로 담당자 승인 없이 바로 취소한다(2026-12-21).
+        if (String(item.date) < kstToday()) fail(409, '이미 지난 비번 보장은 취소할 수 없습니다.');
       } else if (item.status !== 'pending') fail(409, '이미 처리되었거나 취소할 수 없는 상태입니다.');
       item.status = 'cancelled';
       item.cancelledAt = at;
@@ -586,7 +622,7 @@ function createSecurity({ db, getState, setState, adminPassword = process.env.AD
       state.auditLogs ||= [];
       state.auditLogs.unshift({
         id: 'cancel_' + randomBytes(12).toString('hex'),
-        action: kind === 'request' ? '휴가 신청 본인 취소' : '비번 보장 신청 본인 취소',
+        action: kind === 'request' ? '휴가 신청 본인 취소' : confirmedProtect ? '비번 보장 본인 취소' : '비번 보장 신청 본인 취소',
         details: { id, empId: employeeId }, at
       });
       persist(state, row);

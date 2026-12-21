@@ -115,3 +115,33 @@ test('서버: 관리자만 enteredBy=admin 확정 휴가를 넣을 수 있다', 
   assert.throws(() => validateSave(old, withRequest({ status: 'confirmed', enteredBy: 'admin' }), false, 'a'), /관리자 입력/);
   assert.throws(() => validateSave(old, withRequest({ status: 'pending', enteredBy: 'admin' }), true), /승인 결과/);
 });
+
+test('서버: 휴가 자동 확정은 전달 마감 전 신청이거나 상일근·파견사원 본인 휴가일 때만 받는다', () => {
+  const kst = value => Date.parse(value + '+09:00');
+  const old = {
+    employees: [{ id: 'nc', name: 'nc', workType: 'NC' }, { id: 'sub', name: 'sub', workType: 'NC' }, { id: 'tc', name: 'tc', workType: 'TC' },
+      { id: 'day', name: 'day', workType: 'dispatch' }, { id: 'was', name: 'was', workType: 'TC', workTypeChanges: [{ from: '2099-03-01', workType: 'NC', at: 'x' }] }],
+    approvers: [{ id: 'x', name: '담당' }], requests: [], protects: [], approvals: [], excuses: [], settings: { quotaMax: 3 }, monthlyApprovals: {}, versions: [], auditLogs: []
+  };
+  const check = (now, empId, startDate, others = [], extra = {}) => {
+    const next = structuredClone(old);
+    next.requests.push({ id: 'r1', empId, type: 'day', startDate, status: 'confirmed',
+      chain: [{ date: startDate, empId, shift: '휴가', label: '휴가' }, ...others.map(id => ({ date: startDate, empId: id, shift: '대일', label: '대일' }))], ...extra });
+    const realNow = Date.now; Date.now = () => kst(now);
+    try { validateSave(old, next, false, empId); return ''; } catch (error) { return error.message; } finally { Date.now = realNow; }
+  };
+  assert.equal(check('2099-02-24T23:59:00', 'nc', '2099-03-10', ['sub']), '');
+  assert.match(check('2099-02-25T00:10:00', 'nc', '2099-03-10', ['sub']), /마감/);
+  assert.equal(check('2098-12-24T12:00:00', 'nc', '2099-01-10', ['sub']), '', '1월 휴가의 마감은 전년 12월');
+  assert.match(check('2098-12-26T12:00:00', 'nc', '2099-01-10', ['sub']), /마감/);
+  assert.equal(check('2099-03-09T12:00:00', 'tc', '2099-03-10'), '');
+  assert.equal(check('2099-03-09T12:00:00', 'day', '2099-03-10'), '');
+  // 상일근이라도 남에게 대근을 붙이거나, 그 날짜에 이미 교대근무면 자동 확정하지 않는다.
+  assert.match(check('2099-03-09T12:00:00', 'tc', '2099-03-10', ['sub']), /마감/);
+  assert.match(check('2099-03-09T12:00:00', 'was', '2099-03-10'), /마감/);
+  assert.equal(check('2099-02-26T12:00:00', 'was', '2099-02-27'), '');
+  // 지난 날짜·엉뚱한 배정은 막는다.
+  assert.match(check('2099-03-11T12:00:00', 'tc', '2099-03-10'), /지난 날짜/);
+  assert.match(check('2099-02-01T12:00:00', 'nc', '2099-03-10', ['ghost']), /대근 배정/);
+  assert.match(check('2099-02-01T12:00:00', 'nc', '2099-03-10', [], { chain: [] }), /대근 배정/);
+});

@@ -13,8 +13,9 @@ function source(name) {
   return script.slice(start, end < 0 ? undefined : end);
 }
 const functions = ['fmt', 'addDays', 'empName', 'isEmployeeActiveOnDate',
-  'isActiveProtection', 'isProtectedOn', 'findByBaseShift', 'substituteNote', 'buildChain',
-  'protectCountInMonth', 'requestHorizonError', 'protectionRequestError', 'confirmChain', 'submitProtect'];
+  'isActiveProtection', 'isProtectionApplicable', 'isProtectedOn', 'findByBaseShift', 'substituteNote', 'buildChain',
+  'protectCountInMonth', 'requestHorizonError', 'protectionRequestError', 'confirmChain', 'submitProtect',
+  'lockMomentFor', 'isLocked', 'isDayWorkerOn', 'isDayWorkerLeave', 'leaveAutoConfirmed'];
 const d0 = '2099-01-31', d1 = '2099-02-01';
 const date = value => new Date(value + 'T00:00:00');
 function setup() {
@@ -27,6 +28,7 @@ function setup() {
     employeeId: 'b', pendingChain: null, pendingProtection: { empId: 'b', dateKey: d0 }, alerts: [], approvals: [],
     getToday: () => date('2099-01-01'),
     isRoutineWorker: employee => employee.routine !== false,
+    workTypeOf: () => 'NC', workTypeAt: employee => employee.workType || 'NC', BASE_LOCK_DAY: 25, escapeAttribute: String,
     effectiveShift: (id, day) => shifts[id]?.[day.getMonth() === 0 ? 0 : 1],
     $: selector => fields[selector],
     uid: () => 'request' + saves,
@@ -194,4 +196,39 @@ test('a changed preview is not silently confirmed and successful confirmation is
   f.c.confirmChain(); f.c.confirmChain();
   assert.equal(f.c.STATE.requests.length, 1);
   assert.equal(f.saves(), 1);
+});
+
+// d0 = 2099-01-31 이므로 1월 휴가의 마감은 2098-12-25 00:00 이다.
+function submitLeave(now, prepare = () => {}, type = 'set') {
+  const f = setup(); prepare(f);
+  f.c.getApprovers = () => [{ id: 'x', name: '담당' }];
+  const RealDate = f.c.Date = class extends Date { constructor(...args) { super(...(args.length ? args : [now])); } };
+  assert.ok(RealDate);
+  f.c.employeeId = 'a';
+  f.c.pendingChain = { empId: 'a', type, startDate: d0, chain: f.c.buildChain('a', type, date(d0)).chain };
+  f.c.confirmChain();
+  return { request: f.c.STATE.requests[0], approvals: f.c.approvals };
+}
+test('전달 마감일(25일 0시) 전에 낸 휴가는 승인 없이 확정되고, 그 뒤에는 승인 대기로 들어간다', () => {
+  const early = submitLeave('2098-12-24T23:59:59');
+  assert.equal(early.request.status, 'confirmed');
+  assert.equal(early.approvals.length, 0);
+  const late = submitLeave('2098-12-25T00:00:00');
+  assert.equal(late.request.status, 'pending');
+  assert.equal(late.approvals.length, 1);
+  // 설정의 기본 잠금일을 따른다.
+  assert.equal(submitLeave('2098-12-21T00:00:00', f => { f.c.STATE.settings.lockDay = 20; }).request.status, 'pending');
+});
+test('상일근(TC)·파견사원 휴가는 마감 뒤에도 승인 없이 확정된다', () => {
+  for (const workType of ['TC', 'dispatch']) {
+    const { request, approvals } = submitLeave('2099-01-30T12:00:00', f => {
+      f.shifts.a = ['일', 'O'];
+      Object.assign(f.c.EMPLOYEES[0], { routine: false, workType });
+    }, 'day');
+    assert.equal(request.status, 'confirmed', workType);
+    assert.equal(request.chain.length, 1);
+    assert.equal(approvals.length, 0);
+  }
+  // 대근이 없어도 NC(추가 교대·적응 중)면 마감 규칙을 따른다.
+  assert.equal(submitLeave('2099-01-30T12:00:00', f => { f.shifts.a = ['일', 'O']; f.c.EMPLOYEES[0].routine = false; }, 'day').request.status, 'pending');
 });

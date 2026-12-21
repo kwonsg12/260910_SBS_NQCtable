@@ -23,7 +23,8 @@ const functions = ['fmt', 'stripTime', 'addDays', 'dateInRange', 'dayIndex', 'wo
   'legacyRepairOptions', 'prepareLegacyRepair', 'removeStaffEventData',
   'withStaffEventRemoved', 'staffAdaptationPeriods', 'staffAdaptationHistory', 'staffNeedsOnboarding', 'staffImpact', 'staffAffectedMonths', 'wtPlan', 'wtApply', 'cancelStaffEvent',
   'isRotationAnchorLinked', 'regularOverridesForRotationCorrection', 'rotationAppliedPreview', 'setStandaloneRotationAnchor', 'removeRotationAnchor', 'wtLabel',
-  'applyRotationCorrection', 'applyManualRotationAnchor'];
+  'applyRotationCorrection', 'applyManualRotationAnchor',
+  'isActiveProtection', 'isProtectionApplicable', 'isProtectedOn', 'requestHorizonError', 'protectionRequestError', 'protectCancellable'];
 const json = value => JSON.parse(JSON.stringify(value));
 function fixture({ extra = true, history = true } = {}) {
   let today = '2026-11-27';
@@ -788,4 +789,41 @@ test('직원 구성 날짜별 불러오기는 월 근무표와 독립적이며 �
   assert.match(script, /staffNeedsOnboarding\(row, viewDate\)/);
   assert.match(script, /openWorkTypeDialog\(empId, \{ onboarding: true, from: startDate, partnerId: ref \}\)/);
   assert.match(script, /event\.legacy\?\.ambiguous\) openLegacyRepairDialog/);
+});
+
+test('교대 예정이 취소되어 상일근(TC)으로 돌아오면 그때 신청한 비번 보장은 적용되지 않는다', () => {
+  const { c, state, date, plan } = fixture();
+  assert.ok(c.wtApply(plan('tc', 'NC', '2027-01-05', 'a')));
+  const protects = ['2027-01-28', '2027-02-13'].map((day, i) => ({ id: 'p' + i, empId: 'tc', date: day, status: 'approved' }));
+  state.protects.push(...protects);
+  const before = json(state.protects);
+  for (const p of protects) assert.equal(c.isProtectedOn('tc', date(p.date)), true, p.date);
+
+  assert.ok(c.cancelStaffEvent(c.staffEventsFor('tc')[0]));
+  for (const p of protects) assert.equal(c.isProtectedOn('tc', date(p.date)), false, p.date);
+  // 신청 기록은 이력이므로 고치거나 지우지 않는다.
+  assert.deepEqual(json(state.protects), before);
+});
+test('비번 보장은 그 날짜의 근무 형태로 판단해 TC 전환 전 교대 기간의 보장은 유지된다', () => {
+  const { c, state, date, plan } = fixture();
+  assert.ok(c.wtApply(plan('a', 'TC', '2027-01-05', 'tc')));
+  state.protects.push({ id: 'p1', empId: 'a', date: '2027-01-04', status: 'approved' }, { id: 'p2', empId: 'a', date: '2027-01-09', status: 'approved' });
+  assert.equal(c.isProtectedOn('a', date('2027-01-04')), true);
+  assert.equal(c.isProtectedOn('a', date('2027-01-09')), false);
+  assert.equal(c.isProtectionApplicable('deleted', date('2027-01-09')), true);
+});
+test('상일근·파견사원은 휴일 O 칸에 비번 보장을 신청할 수 없고 교대근무자는 신청할 수 있다', () => {
+  const { c, date } = fixture();
+  assert.match(c.protectionRequestError('tc', date('2026-12-05')), /교대근무/);
+  assert.match(c.protectionRequestError('dispatch', date('2026-12-05')), /교대근무/);
+  const off = ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04'].find(day => c.effectiveShift('a', date(day)) === 'O');
+  assert.equal(c.protectionRequestError('a', date(off)), '');
+});
+
+test('비번 보장 취소 버튼은 대기 중이거나 오늘 이후 확정된 보장에만 나온다', () => {
+  const { c } = fixture(); // 오늘 = 2026-11-27
+  assert.equal(c.protectCancellable({ status: 'pending', date: '2026-11-01' }), true);
+  assert.equal(c.protectCancellable({ status: 'approved', date: '2026-11-27' }), true);
+  assert.equal(c.protectCancellable({ status: 'approved', date: '2026-11-26' }), false);
+  for (const status of ['rejected', 'cancelled']) assert.equal(c.protectCancellable({ status, date: '2026-12-10' }), false);
 });

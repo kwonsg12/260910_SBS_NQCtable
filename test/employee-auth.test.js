@@ -21,7 +21,8 @@ function seed() {
       { id: 'r2', empId: 'e2', startDate: '2026-11-02', chain: [], status: 'confirmed' }
     ],
     protects: [{ id: 'p1', empId: 'e1', date: '2026-11-05', status: 'approved', needsApproval: false },
-      { id: 'p2', empId: 'e1', date: '2026-11-06', status: 'pending', needsApproval: true }],
+      { id: 'p2', empId: 'e1', date: '2026-11-06', status: 'pending', needsApproval: true },
+      { id: 'p3', empId: 'e1', date: '2099-03-05', status: 'approved', needsApproval: false }],
     approvals: [{ id: 'ap1', refId: 'r1', type: 'leave', requestedBy: 'e1', approverIds: ['a1'], title: '휴가', summary: '', status: 'pending', decidedBy: null, decidedAt: null, decisionReason: '' }],
     settings: { quotaMax: 3 },
     // 2099-01 은 이미 확정된 달 — 확정된 달도 관리자·담당자가 고칠 수 있는지 본다.
@@ -222,6 +223,35 @@ test('확정된 휴가는 취소 신청이 승인함에 올라가고, 승인되�
   assert.ok(request.cancelledAt);
 });
 
+test('상일근·파견사원의 확정 휴가는 담당자가 있어도 승인 없이 바로 취소되고, 교대근무자는 취소 신청으로 올라간다', async t => {
+  const f = await fixture(t);
+  await f.loginAdmin();
+  const leave = (id, empId, startDate, others = []) => ({ id, empId, type: 'day', startDate, status: 'confirmed', enteredBy: 'admin', submittedAt: 'x',
+    chain: [{ date: startDate, empId, shift: '휴가', label: '휴가' }, ...others.map(o => ({ date: startDate, empId: o, shift: '대일', label: '대일' }))] });
+  const current = (await f.api('/api/state')).data;
+  Object.assign(current.state.employees.find(e => e.id === 'e1'), { workType: 'TC', workTypeChanges: [{ from: '2099-05-01', workType: 'NC', at: 'x' }] });
+  Object.assign(current.state.employees.find(e => e.id === 'e2'), { workType: 'dispatch' });
+  current.state.requests.push(leave('tc1', 'e1', '2099-03-10'), leave('nc1', 'e1', '2099-05-10'), leave('sub1', 'e1', '2099-03-11', ['e2']),
+    leave('day1', 'e2', '2099-03-12'), leave('old1', 'e2', '2020-03-12'));
+  const saved = await f.api('/api/state', { state: current.state, baseRevision: current.revision }, f.adminHeaders());
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  await f.setEmployeePin('e1', 'correct-pin-1');
+  await f.setEmployeePin('e2', 'correct-pin-2');
+  const e1 = (await f.loginEmployee('e1', 'correct-pin-1')).data.token, e2 = (await f.loginEmployee('e2', 'correct-pin-2')).data.token;
+  assert.equal((await f.cancel('request', 'day1', e1)).status, 403);
+  assert.equal((await f.cancel('request', 'old1', e2)).status, 409);
+  for (const [id, token] of [['tc1', e1], ['day1', e2]]) {
+    const res = await f.cancel('request', id, token);
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.ok(!res.data.pendingApproval, id);
+  }
+  // 그 날짜에 교대근무이거나 다른 사람의 대근이 붙어 있으면 기존처럼 담당자 승인을 받는다.
+  for (const id of ['nc1', 'sub1']) assert.equal((await f.cancel('request', id, e1)).data.pendingApproval, true, id);
+  const state = await f.state(), status = id => state.requests.find(r => r.id === id).status;
+  assert.deepEqual(['tc1', 'day1', 'nc1', 'sub1', 'old1'].map(status), ['cancelled', 'cancelled', 'confirmed', 'confirmed', 'confirmed']);
+  assert.deepEqual(state.approvals.filter(a => a.type === 'leave-cancel').map(a => a.refId).sort(), ['nc1', 'sub1']);
+});
+
 test('지난 날짜의 확정 휴가와 남의 확정 휴가는 취소 신청할 수 없다', async t => {
   const f = await fixture(t);
   await f.loginAdmin();
@@ -272,7 +302,35 @@ test('승인 담당자: 시스템 관리자와 같은 권한 — 근무표(확�
   assert.equal((await f.api('/api/lock')).data.locked, false);
 });
 
-test('승인 대기 비번 보장만 본인이 취소할 수 있다', async t => {
+test('확정된 비번 보장은 오늘 이후 날짜만 본인이 승인 없이 바로 취소하고 한도도 돌아온다', async t => {
+  const f = await fixture(t);
+  await f.loginAdmin();
+  await f.setEmployeePin('e1', 'correct-pin-1');
+  await f.setEmployeePin('e2', 'correct-pin-2');
+  const asE1 = await f.loginEmployee('e1', 'correct-pin-1');
+  const asE2 = await f.loginEmployee('e2', 'correct-pin-2');
+  assert.equal((await f.cancel('protect', 'p3', asE2.data.token)).status, 403);
+  const past = await f.cancel('protect', 'p1', asE1.data.token);
+  assert.equal(past.status, 409);
+  assert.match(past.data.error, /지난 비번 보장/);
+  const res = await f.cancel('protect', 'p3', asE1.data.token);
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.ok(!res.data.pendingApproval);
+  assert.equal((await f.cancel('protect', 'p3', asE1.data.token)).status, 409);
+  const current = (await f.api('/api/state')).data, state = current.state;
+  const cancelled = state.protects.find(p => p.id === 'p3');
+  assert.equal(cancelled.status, 'cancelled');
+  assert.ok(cancelled.cancelledAt);
+  assert.equal(state.protects.find(p => p.id === 'p1').status, 'approved');
+  assert.equal(state.approvals.length, 1);
+  assert.ok(state.auditLogs.some(l => l.action === '비번 보장 본인 취소' && l.details.id === 'p3'));
+  // 한도 3회인 달에 취소분을 빼고 3회까지 승인 없이 다시 신청할 수 있다.
+  for (const day of ['05', '09', '13']) state.protects.push({ id: 'new' + day, empId: 'e1', date: '2099-03-' + day, reason: '', status: 'approved', needsApproval: false });
+  const saved = await f.api('/api/state', { state, baseRevision: current.revision }, { 'X-Employee-Token': asE1.data.token });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+});
+
+test('승인 대기 비번 보장은 본인이 취소할 수 있다', async t => {
   const f = await fixture(t);
   await f.loginAdmin();
   await f.setEmployeePin('e1', 'correct-pin-1');
