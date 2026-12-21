@@ -15,7 +15,7 @@ function source(name) {
 const functions = ['fmt', 'addDays', 'empName', 'isEmployeeActiveOnDate',
   'isActiveProtection', 'isProtectionApplicable', 'isProtectedOn', 'findByBaseShift', 'substituteNote', 'buildChain',
   'protectCountInMonth', 'requestHorizonError', 'protectionRequestError', 'confirmChain', 'submitProtect',
-  'lockMomentFor', 'isLocked', 'isDayWorkerOn', 'leaveAutoConfirmed'];
+  'lockMomentFor', 'isLocked', 'isDayWorkerOn', 'isDayWorkerLeave', 'leaveAutoConfirmed'];
 const d0 = '2099-01-31', d1 = '2099-02-01';
 const date = value => new Date(value + 'T00:00:00');
 function setup() {

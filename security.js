@@ -159,14 +159,18 @@ function dayWorkerOn(emp, date) {
     .sort((a, b) => a.from !== b.from ? (a.from < b.from ? -1 : 1) : (String(a.at) < String(b.at) ? -1 : 1)).pop();
   return ['TC', 'dispatch'].includes(change ? change.workType : emp?.workType);
 }
+// 상일근(TC)·파견사원 본인 휴가만 있는 건인가. 풀거나 채울 대근이 없으므로 신청도 취소도 승인 없이 처리한다.
+function isDayWorkerLeave(state, req) {
+  const emp = list(state, 'employees').find(e => e.id === req.empId);
+  return Array.isArray(req.chain) && req.chain.length > 0 && req.chain.every(c => c.empId === req.empId && dayWorkerOn(emp, c.date));
+}
 function leaveAutoConfirmError(state, req) {
   const employees = list(state, 'employees');
   if (!validStaffDate(req.startDate) || req.startDate < kstToday()) return '지난 날짜에는 휴가를 신청할 수 없습니다.';
   const nextDay = new Date(Date.parse(req.startDate) + 86400000).toISOString().slice(0, 10);
   if (!req.chain.some(c => c?.empId === req.empId && c.date === req.startDate && c.shift === '휴가')
     || req.chain.some(c => ![req.startDate, nextDay].includes(c?.date) || !employees.some(e => e.id === c.empId))) return '휴가·대근 배정을 확인해주세요.';
-  const emp = employees.find(e => e.id === req.empId);
-  if (req.chain.every(c => c.empId === req.empId && dayWorkerOn(emp, c.date))) return '';
+  if (isDayWorkerLeave(state, req)) return '';
   const [year, month] = req.startDate.split('-').map(Number);
   const deadline = Date.UTC(year, month - 2, Number(state.settings.lockDay) || 25) - 9 * 60 * 60 * 1000; // 한국 시간 0시
   return Date.now() < deadline + LEAVE_DEADLINE_GRACE_MS ? '' : '신청 마감이 지나 담당자 승인이 필요합니다. 새로고침 후 다시 신청해주세요.';
@@ -583,14 +587,14 @@ function createSecurity({ db, getState, setState, adminPassword = process.env.AD
       if (item.empId !== employeeId) fail(403, '본인 신청만 취소할 수 있습니다.');
       const at = new Date().toISOString();
       // 확정된 휴가는 바로 지우지 않고 '취소 신청'을 담당자 승인함에 올린다. 승인되면 decide()가 취소한다.
-      // 담당자가 한 명도 없으면(신청도 승인 없이 확정되는 구성) 바로 취소한다.
+      // 담당자가 한 명도 없거나(신청도 승인 없이 확정되는 구성) 상일근·파견사원 본인 휴가면 바로 취소한다(2026-12-21).
       const confirmedLeave = kind === 'request' && item.status === 'confirmed';
       const confirmedProtect = kind === 'protect' && item.status === 'approved';
       if (confirmedLeave) {
         if (String(item.startDate) < kstToday()) fail(409, '이미 지난 휴가는 취소할 수 없습니다.');
         if (state.approvals?.some(a => a.type === 'leave-cancel' && a.refId === id && a.status === 'pending')) fail(409, '이미 취소 승인을 기다리고 있습니다.');
         const approverIds = targets(state);
-        if (approverIds.length) {
+        if (approverIds.length && !isDayWorkerLeave(state, item)) {
           state.approvals ||= [];
           const name = employeeName(state, item.empId, item.empId);
           const approval = {

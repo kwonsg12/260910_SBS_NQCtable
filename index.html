@@ -2344,11 +2344,15 @@
   function isDayWorkerOn(emp, date){
     return emp?.workType === 'dispatch' || ['TC', 'dispatch'].includes(workTypeAt(emp, date));
   }
+  // 상일근·파견사원 본인 휴가만 있는 건인가(서버 isDayWorkerLeave 와 같은 규칙). 신청도 취소도 승인 없이 처리한다.
+  function isDayWorkerLeave(empId, chain){
+    const emp = EMPLOYEES.find(e => e.id === empId);
+    return !!chain?.length && chain.every(c => c.empId === empId && isDayWorkerOn(emp, new Date(c.date + 'T00:00:00')));
+  }
   // 담당자 승인 없이 바로 확정되는 휴가인가(2026-12-21, 서버 security.js 의 leaveAutoConfirmError 와 같은 규칙).
   // 상일근·파견사원 본인 휴가는 항상, 그 밖에는 휴가 날짜가 속한 달의 전달 마감일(기본 25일) 0시 전에 낸 것만.
   function leaveAutoConfirmed(empId, startDate, chain){
-    const emp = EMPLOYEES.find(e => e.id === empId);
-    if (chain.every(c => c.empId === empId && isDayWorkerOn(emp, new Date(c.date + 'T00:00:00')))) return true;
+    if (isDayWorkerLeave(empId, chain)) return true;
     const [y, m] = startDate.split('-').map(Number);
     return !isLocked(y, m - 1, new Date());
   }
@@ -3048,7 +3052,7 @@
       return `<div class="list-item">${statusTag}${tag}<b>${escapeAttribute(empName(r.empId))}</b> · ${escapeAttribute(r.startDate)}
         <div class="meta">${escapeAttribute(chainTxt)}</div>
         <div class="meta">${new Date(r.submittedAt).toLocaleString('ko-KR')} ${r.enteredBy === 'admin' ? '관리자 입력' : '신청'}</div>
-        ${leaveCancellable(r) && employee === r.empId ? `<div class="row" style="margin-top:6px;"><button class="btn ghost" data-security-action="cancel-request" data-id="${escapeAttribute(r.id)}">${r.status === 'confirmed' ? '취소 신청' : '신청 취소'}</button></div>` : ''}
+        ${leaveCancellable(r) && employee === r.empId ? `<div class="row" style="margin-top:6px;"><button class="btn ghost" data-security-action="cancel-request" data-id="${escapeAttribute(r.id)}">${r.status !== 'confirmed' ? '신청 취소' : isDayWorkerLeave(r.empId, r.chain) ? '휴가 취소' : '취소 신청'}</button></div>` : ''}
       </div>`;
     }).join('');
   }
@@ -3066,6 +3070,7 @@
     if (kind === 'request' ? !leaveCancellable(item) : !protectCancellable(item)) return;
     const question = kind === 'protect' && item.status === 'approved' ? `${item.date} 비번 보장을 취소할까요?\n(취소하면 이 날 대근에 배정될 수 있습니다)`
       : !confirmedLeave ? '승인 대기 중인 신청을 취소할까요?'
+      : isDayWorkerLeave(item.empId, item.chain) ? '확정된 휴가를 취소할까요?\n(승인 없이 바로 취소됩니다)'
       : getApprovers().length ? '확정된 휴가입니다. 담당자에게 취소 신청을 올릴까요?\n(승인되면 휴가와 대근 배정이 함께 풀립니다)'
       : '확정된 휴가를 취소할까요?\n(휴가와 대근 배정이 함께 풀립니다)';
     if (!confirm(question)) return;
@@ -3387,7 +3392,7 @@
         : item.cancelledAt ? '취소됨' : ['cancelled', 'rejected'].includes(item.status) ? '반려'
         : item.kind === 'protect' && !isProtectionApplicable(item.empId, new Date(item.date + 'T00:00:00')) ? '적용 안 됨(교대근무 아님)' : '확정';
       const canCancel = item.kind === 'request' ? leaveCancellable(item) : protectCancellable(item);
-      const buttonLabel = item.status === 'confirmed' ? '취소 신청' : item.status === 'approved' ? '보장 취소' : '신청 취소';
+      const buttonLabel = item.status === 'confirmed' ? (isDayWorkerLeave(item.empId, item.chain) ? '휴가 취소' : '취소 신청') : item.status === 'approved' ? '보장 취소' : '신청 취소';
       return `<article class="approval-card"><div class="approval-card-head">
         <span class="tag ${item.status === 'pending' || cancelWaiting ? 'warn' : status === '확정' ? 'ok' : 'muted'}">${status}</span>
         <b>${type} · ${escapeAttribute(item.date)}</b>${item.enteredBy === 'admin' ? '<small class="muted">관리자 입력</small>' : ''}</div>

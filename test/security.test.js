@@ -324,18 +324,22 @@ test('승인함: 근무자는 내 신청만, 담당자 화면에서만 다른 �
   const own = script.slice(script.indexOf('  function renderOwnApprovalInbox'), script.indexOf('  function renderApprovalInbox'));
   const render = script.slice(script.indexOf('  function renderApprovalInbox'), script.indexOf('  function renderApprovalHistory'));
   const cancelHelpers = script.slice(script.indexOf('  function pendingLeaveCancel'), script.indexOf('  function createApproval'));
+  const dayWorker = script.slice(script.indexOf('  function isDayWorkerOn'), script.indexOf('  // 담당자 승인 없이 바로 확정되는 휴가인가'));
   const fmt = d => d.toISOString().slice(0, 10);
   function run(employee, locked = '') {
     const nodes = { '#approvalActorSelect': { value: '', dataset: locked ? { lockedApprover: locked } : {} }, '#approvalActorPick': { hidden: true }, '#approvalList': {}, '#activityApprovalCount': {}, '#approveTitle': {}, '#approveSubtitle': {} };
     const requests = [
       { id: 'r1', empId: 'e1', startDate: '2099-01-01', status: 'pending', submittedAt: 'x' },
       { id: 'r2', empId: 'e1', startDate: '2099-02-01', status: 'confirmed', submittedAt: 'w' },
-      { id: 'r3', empId: 'e1', startDate: '2000-01-01', status: 'confirmed', submittedAt: 'v' }
+      { id: 'r3', empId: 'e1', startDate: '2000-01-01', status: 'confirmed', submittedAt: 'v' },
+      { id: 'r4', empId: 'tc', startDate: '2099-02-01', status: 'confirmed', submittedAt: 'u', chain: [{ date: '2099-02-01', empId: 'tc', shift: '휴가' }] }
     ];
-    const context = vm.createContext({ $: selector => nodes[selector], STATE: { approvals, requests, protects: [] }, getApprovers: () => [{ id: 'a', name: '팀장' }, { id: 'b', name: '부장' }, { id: 'c', name: '무관' }], activityViewer: () => ({ admin: false, employee }), approverName: id => id, APPROVAL_TYPE_LABEL: { leave: '휴가' }, fmt, getToday: () => new Date('2026-11-27T00:00:00Z') });
-    vm.runInContext(escape + cancelHelpers + own + render + '\nrenderApprovalInbox();', context);
+    const context = vm.createContext({ $: selector => nodes[selector], STATE: { approvals, requests, protects: [] }, getApprovers: () => [{ id: 'a', name: '팀장' }, { id: 'b', name: '부장' }, { id: 'c', name: '무관' }], EMPLOYEES: [{ id: 'e1', workType: 'NC' }, { id: 'tc', workType: 'TC' }], workTypeAt: emp => emp?.workType, activityViewer: () => ({ admin: false, employee }), approverName: id => id, APPROVAL_TYPE_LABEL: { leave: '휴가' }, fmt, getToday: () => new Date('2026-11-27T00:00:00Z') });
+    vm.runInContext(escape + dayWorker + cancelHelpers + own + render + '\nrenderApprovalInbox();', context);
     return nodes;
   }
+  // 상일근 확정 휴가는 승인 없이 취소되므로 버튼 문구가 다르다.
+  assert.match(run('tc')['#approvalList'].innerHTML, /data-id="r4">휴가 취소</);
   // 근무자로 로그인: 다른 사람 신청은 보이지 않고 내 신청만 보인다.
   let nodes = run('e1');
   assert.equal(nodes['#approvalActorPick'].hidden, true);
