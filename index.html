@@ -194,6 +194,16 @@
   table.grid .xl-sticky.grp,table.grid th.corner{left:0;}
   table.grid td.name.xl-sticky{left:44px;}
   table.grid .day-holiday,table.grid .day-saturday,table.grid thead th.day-holiday,table.grid thead th.day-saturday{background:var(--xl-weekend);}
+  .today-label{display:none;}
+  @media screen{
+    /* 오늘 세로줄(2026-12): 연한 바탕 + 양옆 줄. 화면에서만 보이고 인쇄에는 나오지 않는다. */
+    table.grid thead th.is-today,table.grid tbody td.is-today{background-color:var(--today);border-right-color:var(--accent);box-shadow:inset 2px 0 0 var(--accent),inset -1px 0 0 var(--accent);}
+    table.grid thead tr.row-date th.is-today{box-shadow:inset 2px 0 0 var(--accent),inset -1px 0 0 var(--accent),inset 0 2px 0 var(--accent);}
+    table.grid tbody tr:last-child td.is-today{box-shadow:inset 2px 0 0 var(--accent),inset -1px 0 0 var(--accent),inset 0 -2px 0 var(--accent);}
+    .today-num{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:var(--accent);color:#fff;}
+    .today-label{display:inline;color:var(--accent-text);font-weight:700;}
+    .today-weekday{display:none;}
+  }
   table.grid th.day-saturday{color:var(--blue);}
   table.grid th.day-holiday{color:var(--red);}
   table.grid tbody tr:hover td:not(.grp){background-image:linear-gradient(rgba(94,78,68,.05),rgba(94,78,68,.05));}
@@ -2693,6 +2703,14 @@
     return { year, monthIndex };
   }
 
+  // 화면을 켜 둔 채 날짜가 바뀌면 오늘 세로줄을 옮긴다. 비고 등을 입력하는 중이면 끝난 뒤에 다시 그린다.
+  let renderedTodayKey = '';
+  function refreshTodayColumn(){
+    if (!renderedTodayKey || renderedTodayKey === fmt(getToday())) return;
+    if (document.activeElement?.closest?.('input, textarea')) return; // 연·월 선택 상자는 고른 뒤에도 포커스가 남으므로 제외한다
+    renderScheduleTab();
+  }
+
   function renderScheduleTab(){
     const { year: y, monthIndex: m } = getCurrentMonthView();
     setCurrentMonthView(y, m);
@@ -2710,27 +2728,30 @@
     </div>`;
 
     // 엑셀 양식처럼: 왼쪽 묶음(NC/TC) · 이름, 머리줄 두 줄(날짜 · 요일/휴일 이름), 토·일·휴일 열은 연한 파랑.
-    // 오늘 날짜 강조는 하지 않는다(2026-11 시안 확정).
+    // 오늘 열은 연한 바탕 + 양옆 세로줄(2026-12-21 사용자 확정). 모양은 @media screen 의 .is-today 라 인쇄에는 나오지 않고,
+    // PDF·엑셀은 이 표를 쓰지 않는다.
     const daysInMonth = new Date(y, m + 1, 0).getDate();
     const todayKey = fmt(now);
+    renderedTodayKey = todayKey;
     const dayInfo = [];
     for(let d = 1; d <= daysInMonth; d++){
       const date = new Date(y, m, d);
       const info = getHolidayInfo(date);
       const isHoliday = !!info || date.getDay() === 0;
       const isSaturday = date.getDay() === 6 && !isHoliday;
-      dayInfo[d] = { date, info, colClass: isHoliday ? 'day-holiday' : (isSaturday ? 'day-saturday' : 'day-weekday') };
+      const isToday = fmt(date) === todayKey;
+      dayInfo[d] = { date, info, isToday, colClass: (isHoliday ? 'day-holiday' : (isSaturday ? 'day-saturday' : 'day-weekday')) + (isToday ? ' is-today' : '') };
     }
     let thead = '<tr class="row-date"><th class="corner xl-sticky" colspan="2" rowspan="2">구분</th>';
     for(let d = 1; d <= daysInMonth; d++){
-      const { info, colClass } = dayInfo[d];
-      thead += `<th class="${colClass}" title="${escapeAttribute(info ? info.name : '')}">${d}</th>`;
+      const { info, isToday, colClass } = dayInfo[d];
+      thead += `<th class="${colClass}" title="${escapeAttribute(info ? info.name : '')}"${isToday ? ' aria-current="date"' : ''}>${isToday ? `<span class="today-num">${d}</span>` : d}</th>`;
     }
     thead += '</tr><tr class="row-week">';
     for(let d = 1; d <= daysInMonth; d++){
-      const { date, info, colClass } = dayInfo[d];
+      const { date, info, isToday, colClass } = dayInfo[d];
       const label = info ? shortHolidayName(info.name) : WEEKDAY_KO[date.getDay()];
-      thead += `<th class="${colClass}" title="${escapeAttribute(info ? info.name : label)}">${escapeAttribute(label)}</th>`;
+      thead += `<th class="${colClass}" title="${escapeAttribute(info ? info.name : label)}">${isToday && !info ? `<span class="today-label">오늘</span><span class="today-weekday">${escapeAttribute(label)}</span>` : escapeAttribute(label)}</th>`;
     }
     thead += '</tr>';
 
@@ -2771,7 +2792,8 @@
         const chip = canRequest
           ? `<button type="button" class="${chipClass}" data-request-date="${fmt(date)}" title="휴가·비번 보장 신청" aria-label="${fmt(date)} ${escapeAttribute(sh)} 신청">${escapeAttribute(sh)}</button>`
           : `<span class="${chipClass}">${escapeAttribute(sh)}</span>`;
-        r += `<td class="${escapeAttribute(dateColClass)}"${span > 1 ? ` colspan="${span}"` : ''}>${chip}</td>`;
+        // 여러 날을 합친 칸은 오늘만 따로 표시할 수 없으므로 세로줄을 긋지 않는다.
+        r += `<td class="${escapeAttribute(span > 1 ? dateColClass.replace(' is-today', '') : dateColClass)}"${span > 1 ? ` colspan="${span}"` : ''}>${chip}</td>`;
         d += span - 1;
       }
       r += '</tr>';
@@ -2964,6 +2986,7 @@
   }
 
   async function updateLiveClock(){
+    refreshTodayColumn();
     if (adminToken && Date.now() >= adminUntil) applyEmployeeGate();
     const now = await getReferenceDate();
     const text = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
