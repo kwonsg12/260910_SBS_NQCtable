@@ -29,7 +29,7 @@ function seed() {
 }
 async function fixture(t, initial = seed(), adminPassword = password, extraEnv = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'nqc-security-'));
-  for (const file of ['server.js', 'excel-export.js', 'my-schedule-mail.js', 'db.js', 'security.js', 'activityLog.js', 'employeeNames.js', 'backup.js', 'notifier.js', 'digest.js', 'index.html', 'sbs-logo.png']) copyFileSync(path.join(root, file), path.join(dir, file));
+  for (const file of ['server.js', 'excel-export.js', 'my-schedule-mail.js', 'monthly-schedule-mail.js', 'schedule-mail-grid.js', 'schedule-core.js', 'db.js', 'security.js', 'activityLog.js', 'employeeNames.js', 'backup.js', 'notifier.js', 'digest.js', 'index.html', 'sbs-logo.png']) copyFileSync(path.join(root, file), path.join(dir, file));
   if (initial) {
     const db = new DatabaseSync(path.join(dir, 'geunmupyo.db'));
     db.exec('CREATE TABLE kv_store (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)');
@@ -296,7 +296,7 @@ test('notification recipients/content are taken from stored approval, not client
 
 test('UI compiles and renders untrusted approval strings as text without inline handlers', () => {
   const html = readFileSync(path.join(root, 'index.html'), 'utf8');
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const script = require('node:fs').readFileSync(path.join(__dirname, '..', 'schedule-core.js'), 'utf8').replace(/\r\n/g, '\n') + '\n' + html.match(/<script>([\s\S]*?)<\/script>/)[1];
   new vm.Script(script);
   assert.ok(!html.includes('onclick='));
   const payload = '<img src=x onerror="alert(1)">\\\'';
@@ -304,7 +304,7 @@ test('UI compiles and renders untrusted approval strings as text without inline 
   const approval = { id: 'id', status: 'pending', type: 'leave', title: payload, summary: payload, approverIds: ['a'], requestedAt: new Date().toISOString() };
   const actors = [{ id: 'a', name: payload, email: payload }];
   const context = vm.createContext({ $: selector => nodes[selector], STATE: { approvals: [approval] }, getApprovers: () => actors, activityViewer: () => ({admin:true,employee:''}), pendingApprovals: () => [approval], approverName: () => payload, APPROVAL_TYPE_LABEL: { leave: '휴가' } });
-  const escape = script.slice(script.indexOf('  function escapeAttribute'), script.indexOf('  function isStandardShift'));
+  const escape = script.slice(script.indexOf('  function escapeAttribute'), script.indexOf('  function populateScheduleEditSelectors'));
   const render = script.slice(script.indexOf('  function renderApprovalInbox'), script.indexOf('  function addApprover'));
   vm.runInContext(escape + render + '\nrenderApprovalInbox();renderApproverAdmin();', context);
   for (const node of Object.values(nodes)) if (node.innerHTML) {
@@ -315,12 +315,12 @@ test('UI compiles and renders untrusted approval strings as text without inline 
 
 test('승인함: 근무자는 내 신청만, 담당자 화면에서만 다른 사람 신청이 보인다', () => {
   const html = readFileSync(path.join(root, 'index.html'), 'utf8');
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const script = require('node:fs').readFileSync(path.join(__dirname, '..', 'schedule-core.js'), 'utf8').replace(/\r\n/g, '\n') + '\n' + html.match(/<script>([\s\S]*?)<\/script>/)[1];
   const approvals = [
     { id: 'other', status: 'pending', type: 'leave', title: '다른 사람 휴가', summary: '', requestedBy: 'e2', approverIds: ['a'], requestedAt: new Date().toISOString() },
     { id: 'forB', status: 'pending', type: 'leave', title: 'B 담당 휴가', summary: '', requestedBy: 'e3', approverIds: ['b'], requestedAt: new Date().toISOString() }
   ];
-  const escape = script.slice(script.indexOf('  function escapeAttribute'), script.indexOf('  function isStandardShift'));
+  const escape = script.slice(script.indexOf('  function escapeAttribute'), script.indexOf('  function populateScheduleEditSelectors'));
   const own = script.slice(script.indexOf('  function renderOwnApprovalInbox'), script.indexOf('  function renderApprovalInbox'));
   const render = script.slice(script.indexOf('  function renderApprovalInbox'), script.indexOf('  function renderApprovalHistory'));
   const cancelHelpers = script.slice(script.indexOf('  function pendingLeaveCancel'), script.indexOf('  function createApproval'));
@@ -498,11 +498,11 @@ test('editing lock auto-releases after the heartbeat times out', async t => {
 
 test('직원 로그인 없이 연 승인함에는 처리할 건만 보이고 내 신청 안내는 없다', () => {
   const html = readFileSync(path.join(root, 'index.html'), 'utf8');
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const script = require('node:fs').readFileSync(path.join(__dirname, '..', 'schedule-core.js'), 'utf8').replace(/\r\n/g, '\n') + '\n' + html.match(/<script>([\s\S]*?)<\/script>/)[1];
   const nodes = { '#approvalActorSelect': { value: '' }, '#approvalActorPick': { hidden: true }, '#approvalList': {}, '#activityApprovalCount': {}, '#approveTitle': {} };
   const approvals = [{ id: 'x', status: 'pending', type: 'leave', title: '휴가', summary: '', requestedBy: 'e2', approverIds: ['a'], requestedAt: new Date().toISOString() }];
   const context = vm.createContext({ $: selector => nodes[selector], STATE: { approvals, requests: [], protects: [] }, getApprovers: () => [{ id: 'a', name: '팀장' }], activityViewer: () => ({ admin: false, employee: '' }), approverName: id => id, APPROVAL_TYPE_LABEL: { leave: '휴가' } });
-  const escape = script.slice(script.indexOf('  function escapeAttribute'), script.indexOf('  function isStandardShift'));
+  const escape = script.slice(script.indexOf('  function escapeAttribute'), script.indexOf('  function populateScheduleEditSelectors'));
   const own = script.slice(script.indexOf('  function renderOwnApprovalInbox'), script.indexOf('  function renderApprovalInbox'));
   const render = script.slice(script.indexOf('  function renderApprovalInbox'), script.indexOf('  function renderApprovalHistory'));
   vm.runInContext(escape + own + render + '\nrenderApprovalInbox();', context);

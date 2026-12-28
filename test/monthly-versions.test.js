@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+const script = require('node:fs').readFileSync(path.join(__dirname, '..', 'schedule-core.js'), 'utf8').replace(/\r\n/g, '\n') + '\n' + html.match(/<script>([\s\S]*?)<\/script>/)[1];
 
 // 실제 서버(decide())로 넘어가는 async 호출은 아래 mock securityRequest가 대신하며,
 // security.js의 monthly 확정 로직을 그대로 흉내낸다. 서버 쪽 로직 자체의 정확성은

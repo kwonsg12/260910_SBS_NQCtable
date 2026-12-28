@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 // Windows 에서 git 이 CRLF 로 꺼내도 같은 결과가 나오게 줄바꿈을 맞춘다 (서버도 해시 전에 맞춘다).
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').replace(/\r\n?/g, '\n');
-const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+const script = require('node:fs').readFileSync(path.join(__dirname, '..', 'schedule-core.js'), 'utf8').replace(/\r\n/g, '\n') + '\n' + html.match(/<script>([\s\S]*?)<\/script>/)[1];
 const scheduleTab = html.match(/<section id="tab-schedule">[\s\S]*?<\/section>/)[0];
 
 test('근무표 탭 안에는 section 이 하나뿐이다 (탭 전환이 main 안의 section 을 전부 숨긴다)', () => {

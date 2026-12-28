@@ -71,7 +71,7 @@ test('XML special characters are text and no extra workers silently disappear', 
   const short = payload(); short.staff[0].shifts.pop(); await assert.rejects(createWorkbook(short),{status:400});
 });
 test('browser export uses visible month, work types, active dates, colors, merged ranges and approval names', async () => {
-  const html = await fs.readFile(path.join(__dirname,'../index.html'),'utf8');
+  const html = await fs.readFile(path.join(__dirname,'../schedule-core.js'),'utf8') + '\n' + await fs.readFile(path.join(__dirname,'../index.html'),'utf8');
   const pick = name => { const s = html.indexOf('  function ' + name + '('); return html.slice(s, html.indexOf('\n  function ', s + 1)); };
   const fn = ['scheduleGroups', 'shiftKind', 'buildExcelPayload'].map(pick).join('\n')
     + html.slice(html.indexOf('  async function exportExcel(){'), html.indexOf('  async function mailMySchedule(){'));
@@ -199,9 +199,9 @@ test('legacy day worker name and shifts are not exported with or without TC', as
 });
 
 test('day worker setting saves, reloads, renders and defaults for existing data', async () => {
-  const html=await fs.readFile(path.join(__dirname,'../index.html'),'utf8');
+  const html=await fs.readFile(path.join(__dirname,'../schedule-core.js'),'utf8') + '\n' + await fs.readFile(path.join(__dirname,'../index.html'),'utf8');
   const extract=(start,end)=>html.slice(html.indexOf(start),html.indexOf(end));
-  const code=extract('  function normalizeState(raw = {}){','  function getOrderedEmployeeIds(')
+  const code=extract('  function normalizeState(raw = {}){','  function saveState()')
     +extract('  function renderSettings(){','  function applyApprovalLines(){')
     +extract('  function saveSettings(){','  function saveQuota(){');
   const fields=new Map(); let saved;
@@ -224,7 +224,7 @@ test('day worker setting saves, reloads, renders and defaults for existing data'
 });
 
 test('예전 기본값(서예찬)으로 저장된 일근 이름은 저장값은 그대로 두고 이주형으로 읽는다', async()=>{
-  const html=await fs.readFile(path.join(__dirname,'../index.html'),'utf8');
+  const html=await fs.readFile(path.join(__dirname,'../schedule-core.js'),'utf8') + '\n' + await fs.readFile(path.join(__dirname,'../index.html'),'utf8');
   const pick=name=>{const s=html.indexOf('  function '+name+'(');return html.slice(s,html.indexOf('\n  function ',s+1));};
   const context={STATE:{settings:{dayWorkerName:'서예찬'}},DEFAULT_DAY_WORKER_NAME:'이주형'};
   vm.createContext(context);vm.runInContext(pick('dispatchedNameKey')+'\n'+pick('dayWorkerName'),context);
@@ -232,7 +232,7 @@ test('예전 기본값(서예찬)으로 저장된 일근 이름은 저장값은 
   context.STATE.settings.dayWorkerName='  다른   사원 ';
   assert.equal(context.dayWorkerName(),'다른 사원');
   // 불러올 때 저장값을 바꾸지 않는다(바꾸면 근무자 저장이 '설정 변경'으로 거절된다).
-  const code=html.slice(html.indexOf('  function normalizeState(raw = {}){'),html.indexOf('  function getOrderedEmployeeIds('));
+  const code=html.slice(html.indexOf('  function normalizeState(raw = {}){'),html.indexOf('  function saveState()'));
   const n={EMPLOYEES:[],DEFAULT_STATION_NAME:'통합관제실',DEFAULT_DAY_WORKER_NAME:'이주형',BASE_LOCK_DAY:25};
   vm.createContext(n);vm.runInContext(code,n);
   assert.equal(n.normalizeState({settings:{dayWorkerName:'서예찬'}}).settings.dayWorkerName,'서예찬');
