@@ -47,9 +47,10 @@ test('HTML 근무표: 한 달 전체, 휴가·야/조 대근 색상 및 텍스�
   assert.doesNotMatch(mail.html, /<A>/);
   assert.equal((mail.html.match(/<td class="shift-cell"/g) || []).length, 4 * 31 - 2);
   assert.match(mail.html, /<th colspan="2" rowspan="2"[^>]*>구분/);
-  assert.match(mail.html, /<td class="grp" width="44" rowspan="4"[^>]*>NC/);
+  assert.match(mail.html, /<td class="grp" width="38" rowspan="4"[^>]*>NC/);
   assert.match(mail.html, /class="row-date"/);
   assert.match(mail.html, /class="row-week"/);
+  assert.match(mail.html, /<table class="grid" width="890"/);
   assert.equal((mail.html.match(/<col width="\d+">/g) || []).length, 33);
   assert.match(mail.html, /bgcolor="#fcefa8"[^>]*>휴가/);
   assert.match(mail.html, /bgcolor="#d3efc2"[^>]*>야/);
@@ -58,7 +59,12 @@ test('HTML 근무표: 한 달 전체, 휴가·야/조 대근 색상 및 텍스�
   assert.match(mail.html, /bgcolor="#eef3fc"[^>]*>신정<\/th>/);
   assert.match(mail.html, /colspan="3"/);
   assert.doesNotMatch(mail.html, /#fde4e9|#fcf0d3|#e5e6f8|#f2e5f3/);
-  assert.equal(createSchedule(state, '2028-01-24').monthRows(2028, 1).holidays.length, 29);
+  for (const [month, days] of [['2027-02', 28], ['2028-02', 29], ['2027-04', 30], ['2027-01', 31]]) {
+    const html = buildPreview(fixture(), month, at('2026-12-24T00:00:00'), 'http://localhost:8000').html;
+    assert.match(html, /<table class="grid" width="890"/);
+    assert.equal((html.match(/<col width="\d+">/g) || []).length, days + 2);
+    assert.equal((html.match(/<td class="shift-cell"/g) || []).length, 4 * days);
+  }
 });
 
 test('24일 0시 KST부터 다음 달 안내, 실패한 주소만 재시도 및 재시작 중복 방지', async t => {
@@ -80,7 +86,7 @@ test('24일 0시 KST부터 다음 달 안내, 실패한 주소만 재시도 및 
   assert.equal(f.sent.length, 4);
 });
 
-test('24일 접수된 익월 휴가의 대근 당사자에게만 확정/취소 안내, 이전·이후 신청 제외', async t => {
+test('24일 접수된 익월 휴가의 대근 당사자에게만 배정/취소 안내, 이전·이후 신청 제외', async t => {
   const f = setup(t);
   f.time('2026-12-24T10:00:00');
   const mailer = f.make();
@@ -91,7 +97,10 @@ test('24일 접수된 익월 휴가의 대근 당사자에게만 확정/취소 �
   await mailer.tick();
   assert.equal(f.sent.length, 1);
   assert.equal(f.sent[0][0], 'b@example.invalid');
-  assert.match(f.sent[0][1], /확정/);
+  assert.match(f.sent[0][1], /대근 배정 안내/);
+  assert.match(f.sent[0][2], /대근 배정 안내/);
+  assert.match(f.sent[0][3], /대근 배정 안내/);
+  assert.match(f.sent[0][3], /배정 완료/);
   assert.match(f.sent[0][2], /야\(대근\)/);
   request.status = 'cancelled';
   f.time('2026-12-26T10:00:00');
@@ -122,7 +131,7 @@ test('SMTP 미설정은 발송 기록 없음, 복구 시 예정 메일 재개, �
   await f.make().tick();
   assert.equal(f.sent.length, 2);
   assert.match(f.sent[0][1], /승인 대기/);
-  assert.match(f.sent[1][1], /확정/);
+  assert.match(f.sent[1][1], /대근 배정 안내/);
 });
 
 test('24일 서버 중단 후 재개 시 새 근무표 본문을 발송하고 기존 메일은 중복되지 않는다', async t => {
@@ -169,6 +178,8 @@ test('25일 승인담당자 전용 메일: 근무표 아래 휴가·대근·승�
   const first = managers.find(args => args[0] === 'manager1@example.invalid');
   assert.match(first[1], /확정 검토/);
   assert.match(first[3], /class="grp"[^>]*>TC/);
+  assert.equal((first[3].match(/<table[^>]*width="890"/g) || []).length, 4);
+  assert.doesNotMatch(first[3], /width:1160px|width="1160"/);
   assert.ok(first[3].indexOf('class="grid"') < first[3].indexOf('휴가 신청 현황'));
   assert.match(first[3], /휴가 신청 현황 \(1건\)/);
   assert.match(first[3], /대근 배정 현황 \(1건\)/);

@@ -3,7 +3,7 @@ const { sendMail, isMailConfigured, getBaseUrl } = require('./notifier');
 const { employeeName } = require('./employeeNames');
 
 const EMAIL = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
-// index.html의 table.grid와 같은 격자 색·크기. 메일에서는 CSS 변수와 가상 요소 대신 인라인 스타일로 표시한다.
+// index.html의 table.grid와 같은 격자 색. 메일은 가로 폭을 줄여 한 달 전체를 표시한다. 메일에서는 CSS 변수와 가상 요소 대신 인라인 스타일로 표시한다.
 const WEB = {
   text: '#24190f', muted: '#5e4e44', faint: '#76655a', frame: '#d9c8b6', rule: '#efe6dc',
   head: '#faf5ef', weekend: '#eef3fc', accent: '#a5603d', accentText: '#86492b', accentSoft: '#f8e9de',
@@ -11,6 +11,9 @@ const WEB = {
   blue: '#2b58a3', red: '#be4358', green: '#2e7d5e', greenBg: '#ddf3e8',
   amber: '#866400', amberBg: '#fcf1c7'
 };
+const MAIL_WIDTH = 890;
+const GROUP_WIDTH = 38;
+const NAME_WIDTH = 76;
 const font = "'Inter','Noto Sans KR','Malgun Gothic',Arial,sans-serif";
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const kst = date => new Date(date.getTime() + 9 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
@@ -21,7 +24,7 @@ const style = 'padding:0;text-align:center;vertical-align:middle;';
 const td = style + 'border-right:1px solid ' + WEB.rule + ';border-bottom:1px solid ' + WEB.rule + ';';
 const label = cell => cell.kind === 'sub' && !['대일', '대근'].includes(cell.shift) ? cell.shift + '(대)' : cell.shift;
 const footer = url => '<p style="margin-top:18px;"><a style="color:' + WEB.accentText + ';" href="' + escapeHtml(url) + '">최신 근무표 확인하기</a></p>';
-const wrap = html => '<div style="font-family:' + font + ';font-size:14px;color:' + WEB.text + ';line-height:1.5;">' + html + '</div>';
+const wrap = html => '<div style="font-family:' + font + ';font-size:14px;color:' + WEB.text + ';line-height:1.5;max-width:' + MAIL_WIDTH + 'px;">' + html + '</div>';
 
 function dayBackground(day) {
   return day.holiday || day.weekday === 0 || day.weekday === 6 ? WEB.weekend : '#ffffff';
@@ -33,18 +36,18 @@ function chip(cell, background) {
   const shift = escapeHtml(cell.shift);
   if (!shift) return '&nbsp;';
   let color = cell.shift === '야' ? '#3b3e8f' : cell.shift === '조' ? '#7a3f80' : cell.shift === 'O' ? '#a8998c' : WEB.text;
-  let fill = '', size = 14;
-  if (cell.kind === 'leave') { fill = WEB.leave; color = WEB.leaveText; size = 12.5; }
-  if (cell.kind === 'sub') { fill = WEB.sub; color = WEB.subText; if (cell.shift === '대일') size = 12.5; }
-  if (cell.kind === 'custom') { fill = WEB.custom; size = 12; }
+  let fill = '', size = 12.5;
+  if (cell.kind === 'leave') { fill = WEB.leave; color = WEB.leaveText; size = 11; }
+  if (cell.kind === 'sub') { fill = WEB.sub; color = WEB.subText; if (cell.shift === '대일') size = 11; }
+  if (cell.kind === 'custom') { fill = WEB.custom; size = 10.5; }
   if (cell.protected) color = WEB.accentText;
   const border = cell.protected ? '1.5px solid ' + WEB.accent : '0';
   if (fill || cell.protected) {
     const bg = cell.protected ? background : fill;
     // Outlook에서도 배경이 남도록 셀의 bgcolor를 쓰고 브라우저에서는 둥근 칩으로 표시.
-    return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:0;"><tr><td bgcolor="' + bg + '" style="text-align:center;vertical-align:middle;background-color:' + bg + ';border:' + border + ';border-radius:8px;height:30px;line-height:30px;font-size:' + size + 'px;color:' + color + ';font-weight:700;">' + shift + '</td></tr></table>';
+    return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:separate;border-spacing:0;"><tr><td bgcolor="' + bg + '" style="text-align:center;vertical-align:middle;background-color:' + bg + ';border:' + border + ';border-radius:6px;height:28px;line-height:28px;font-size:' + size + 'px;color:' + color + ';font-weight:700;">' + shift + '</td></tr></table>';
   }
-  return '<span style="font-size:14px;color:' + color + ';font-weight:' + (cell.shift === 'O' ? 500 : 700) + ';">' + shift + '</span>';
+  return '<span style="font-size:12.5px;color:' + color + ';font-weight:' + (cell.shift === 'O' ? 500 : 700) + ';">' + shift + '</span>';
 }
 
 function legend() {
@@ -57,29 +60,29 @@ function renderSchedule(state, month, now, policy, includeAll = false) {
   const timestamp = kst(now);
   const { rows, days } = createSchedule(state, timestamp.slice(0, 10), policy).monthRows(year, number - 1);
   const staff = includeAll ? rows : rows.filter(row => row.type === 'NC');
-  // 웹 근무표와 동일한 44px 구분 + 84px 이름 + 1~말일, 최소 너비 1160px.
-  const width = Math.floor((1160 - 128) / days.length);
+  // 기존 웹 23일 열 정도의 폭 안에 구분·이름과 1~말일을 모두 표시한다.
+  const width = Math.floor((MAIL_WIDTH - GROUP_WIDTH - NAME_WIDTH) / days.length);
   const headCell = (day, dateRow) => {
     const bg = dayBackground(day) === WEB.weekend ? WEB.weekend : WEB.head;
-    return '<th width="' + width + '" height="' + (dateRow ? 30 : 26) + '" bgcolor="' + bg + '" style="' + td + 'width:' + width + 'px;height:' + (dateRow ? 30 : 26) + 'px;background-color:' + bg + ';color:' + (dateRow ? dayColor(day, WEB.text) : WEB.faint) + ';font-size:' + (dateRow ? 14 : 11.5) + 'px;font-weight:' + (dateRow ? 700 : 500) + ';' + (!dateRow ? 'border-bottom-color:' + WEB.frame + ';letter-spacing:-0.04em;' : '') + '">' + escapeHtml(dateRow ? day.day : day.label) + '</th>';
+    return '<th width="' + width + '" height="' + (dateRow ? 28 : 24) + '" bgcolor="' + bg + '" style="' + td + 'width:' + width + 'px;height:' + (dateRow ? 28 : 24) + 'px;background-color:' + bg + ';color:' + (dateRow ? dayColor(day, WEB.text) : WEB.faint) + ';font-size:' + (dateRow ? 12.5 : 10.5) + 'px;font-weight:' + (dateRow ? 700 : 500) + ';' + (!dateRow ? 'border-bottom-color:' + WEB.frame + ';letter-spacing:-0.04em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' : '') + '">' + escapeHtml(dateRow ? day.day : day.label) + '</th>';
   };
-  const headings = '<thead><tr class="row-date"><th colspan="2" rowspan="2" bgcolor="' + WEB.head + '" style="' + td + 'width:128px;background-color:' + WEB.head + ';color:' + WEB.faint + ';border-color:' + WEB.frame + ';font-size:12px;font-weight:600;">구분</th>' + days.map(day => headCell(day, true)).join('') + '</tr><tr class="row-week">' + days.map(day => headCell(day, false)).join('') + '</tr></thead>';
+  const headings = '<thead><tr class="row-date"><th colspan="2" rowspan="2" bgcolor="' + WEB.head + '" style="' + td + 'width:' + (GROUP_WIDTH + NAME_WIDTH) + 'px;background-color:' + WEB.head + ';color:' + WEB.faint + ';border-color:' + WEB.frame + ';font-size:12px;font-weight:600;">구분</th>' + days.map(day => headCell(day, true)).join('') + '</tr><tr class="row-week">' + days.map(day => headCell(day, false)).join('') + '</tr></thead>';
   const body = staff.map((row, index) => {
     const groupStart = index === 0 || staff[index - 1].type !== row.type;
     const groupCount = staff.filter(item => item.type === row.type).length;
     const groupLabel = row.type === 'dispatch' ? '일근' : row.type;
-    const group = groupStart ? '<td class="grp" width="44" rowspan="' + groupCount + '" bgcolor="' + WEB.accentSoft + '" style="' + td + 'width:44px;background-color:' + WEB.accentSoft + ';color:' + WEB.accentText + ';font-size:12px;font-weight:800;">' + escapeHtml(groupLabel) + '</td>' : '';
-    const name = '<td class="name" width="84" bgcolor="#ffffff" style="' + td + 'width:84px;color:' + WEB.text + ';border-right-color:' + WEB.frame + ';font-weight:700;padding:0 4px;">' + escapeHtml(row.name) + '</td>';
+    const group = groupStart ? '<td class="grp" width="' + GROUP_WIDTH + '" rowspan="' + groupCount + '" bgcolor="' + WEB.accentSoft + '" style="' + td + 'width:' + GROUP_WIDTH + 'px;background-color:' + WEB.accentSoft + ';color:' + WEB.accentText + ';font-size:12px;font-weight:800;">' + escapeHtml(groupLabel) + '</td>' : '';
+    const name = '<td class="name" width="' + NAME_WIDTH + '" bgcolor="#ffffff" style="' + td + 'width:' + NAME_WIDTH + 'px;color:' + WEB.text + ';border-right-color:' + WEB.frame + ';font-weight:700;font-size:12.5px;padding:0 2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(row.name) + '</td>';
     let cells = '';
     for (let i = 0; i < days.length;) {
       const cell = row.cells[i], span = cell.span || 1, bg = dayBackground(days[i]);
-      const padded = cell.kind || cell.protected ? 'box-sizing:border-box;padding:4px 3px;' : '';
-      cells += '<td class="shift-cell" height="40"' + (span > 1 ? ' colspan="' + span + '"' : ' width="' + width + '"') + ' bgcolor="' + bg + '" style="' + td + 'height:40px;background-color:' + bg + ';' + padded + '">' + chip(cell, bg) + '</td>';
+      const padded = cell.kind || cell.protected ? 'box-sizing:border-box;padding:3px 1px;' : '';
+      cells += '<td class="shift-cell" height="36"' + (span > 1 ? ' colspan="' + span + '"' : ' width="' + width + '"') + ' bgcolor="' + bg + '" style="' + td + 'height:36px;background-color:' + bg + ';' + padded + '">' + chip(cell, bg) + '</td>';
       i += span;
     }
     return '<tr>' + group + name + cells + '</tr>';
   }).join('');
-  const table = '<table class="grid" width="1160" cellpadding="0" cellspacing="0" style="width:1160px;table-layout:fixed;border-collapse:separate;border-spacing:0;border:1px solid ' + WEB.frame + ';border-radius:14px;overflow:hidden;font-family:' + font + ';font-size:14px;white-space:nowrap;background-color:#ffffff;"><colgroup><col width="44"><col width="84">' + ('<col width="' + width + '">').repeat(days.length) + '</colgroup>' + headings + '<tbody>' + body + '</tbody></table>';
+  const table = '<table class="grid" width="' + MAIL_WIDTH + '" cellpadding="0" cellspacing="0" style="width:' + MAIL_WIDTH + 'px;table-layout:fixed;border-collapse:separate;border-spacing:0;border:1px solid ' + WEB.frame + ';border-radius:14px;overflow:hidden;font-family:' + font + ';font-size:12.5px;white-space:nowrap;background-color:#ffffff;"><colgroup><col width="' + GROUP_WIDTH + '"><col width="' + NAME_WIDTH + '">' + ('<col width="' + width + '">').repeat(days.length) + '</colgroup>' + headings + '<tbody>' + body + '</tbody></table>';
   const title = year + '년 ' + number + '월 근무표';
   const text = title + '\n' + timestamp + ' (한국 시간) 기준\n' + staff.map(row => row.name + ': ' + row.cells.map((cell, i) => (i + 1) + '일 ' + (label(cell) || '-')).join(' · ')).join('\n');
   const html = '<h2 style="margin:0 0 4px;font-size:24px;font-weight:700;">' + title + '</h2><p style="color:' + WEB.faint + ';margin:0 0 14px;font-size:12.5px;">' + timestamp + ' (한국 시간) 기준</p>' + table + legend();
@@ -96,8 +99,8 @@ function buildPreview(state, month, now, baseUrl, policy) {
 
 function summaryTable(headers, rows, width = 540) {
   if (!rows.length) return '<p style="color:' + WEB.faint + ';">해당 내역이 없습니다.</p>';
-  const cell = 'border:1px solid ' + WEB.rule + ';padding:8px 12px;text-align:left;vertical-align:middle;';
-  return '<table width="' + width + '" cellpadding="0" cellspacing="0" style="width:' + width + 'px;border-collapse:collapse;border:1px solid ' + WEB.frame + ';font-size:13px;background-color:#fff;"><thead><tr>' + headers.map(header => '<th bgcolor="' + WEB.head + '" style="' + cell + 'background-color:' + WEB.head + ';">' + escapeHtml(header) + '</th>').join('') + '</tr></thead><tbody>' + rows.map(row => '<tr>' + row.map(value => '<td style="' + cell + '">' + value + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
+  const cell = 'border:1px solid ' + WEB.rule + ';padding:8px 12px;text-align:left;vertical-align:middle;overflow-wrap:anywhere;word-break:break-word;';
+  return '<table width="' + width + '" cellpadding="0" cellspacing="0" style="width:' + width + 'px;table-layout:fixed;border-collapse:collapse;border:1px solid ' + WEB.frame + ';font-size:13px;background-color:#fff;"><thead><tr>' + headers.map(header => '<th bgcolor="' + WEB.head + '" style="' + cell + 'background-color:' + WEB.head + ';">' + escapeHtml(header) + '</th>').join('') + '</tr></thead><tbody>' + rows.map(row => '<tr>' + row.map(value => '<td style="' + cell + '">' + value + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
 }
 const section = title => '<h3 style="font-size:16px;margin:20px 0 8px;color:' + WEB.text + ';">' + title + '</h3>';
 
@@ -124,26 +127,27 @@ function buildApproverPreview(state, month, now, baseUrl, policy, approverIds) {
   });
   const coverRows = requests.filter(r => r.status !== 'cancelled').flatMap(r => (r.chain || []).filter(c => c.empId !== r.empId && inMonth(c.date)).map(c => [c.date, name(c.empId), c.label || c.shift, name(r.empId), leaveStatus(r)]));
   const pendingRows = pending.map(a => [escapeHtml(a.title || '승인 요청'), escapeHtml(a.summary || ''), '<a style="color:' + WEB.accentText + ';" href="' + escapeHtml(baseUrl + '/?approve=' + encodeURIComponent(a.id)) + '">승인함 열기</a>']);
-  const summary = section('휴가 신청 현황 (' + leaveRows.length + '건)') + summaryTable(['일자', '신청자', '종류', '상태'], withStatusBadge(leaveRows), 1160)
-    + section('대근 배정 현황 (' + coverRows.length + '건)') + summaryTable(['일자', '대근자', '변경 근무', '휴가자', '상태'], withStatusBadge(coverRows), 1160)
-    + section('승인 대기 (' + pending.length + '건)') + summaryTable(['요청', '내용', '처리'], pendingRows, 1160);
+  const summary = section('휴가 신청 현황 (' + leaveRows.length + '건)') + summaryTable(['일자', '신청자', '종류', '상태'], withStatusBadge(leaveRows), MAIL_WIDTH)
+    + section('대근 배정 현황 (' + coverRows.length + '건)') + summaryTable(['일자', '대근자', '변경 근무', '휴가자', '상태'], withStatusBadge(coverRows), MAIL_WIDTH)
+    + section('승인 대기 (' + pending.length + '건)') + summaryTable(['요청', '내용', '처리'], pendingRows, MAIL_WIDTH);
   return { subject: '[NQC 근무표] ' + grid.title + ' 확정 검토 안내',
     text: grid.text + '\n\n휴가 신청 현황\n' + leaveRows.map(row => row.join(' | ')).join('\n') + '\n\n대근 배정 현황\n' + coverRows.map(row => row.join(' | ')).join('\n') + '\n\n승인 대기 ' + pending.length + '건\n' + pending.map(a => (a.title || '') + ' ' + baseUrl + '/?approve=' + encodeURIComponent(a.id)).join('\n') + '\n' + baseUrl,
-    html: wrap(grid.html + '<p style="color:' + WEB.green + ';background-color:' + WEB.greenBg + ';box-sizing:border-box;width:1160px;padding:10px 14px;border-radius:12px;">익월 근무표의 신청 기준일이 지났습니다. 아래 현황을 검토하고 근무표 시스템에서 확정 및 승인 여부를 확인해 주세요.</p>' + summary + footer(baseUrl)) };
+    html: wrap(grid.html + '<p style="color:' + WEB.green + ';background-color:' + WEB.greenBg + ';box-sizing:border-box;width:' + MAIL_WIDTH + 'px;padding:10px 14px;border-radius:12px;">익월 근무표의 신청 기준일이 지났습니다. 아래 현황을 검토하고 근무표 시스템에서 확정 및 승인 여부를 확인해 주세요.</p>' + summary + footer(baseUrl)) };
 }
 
 function buildChange(request, employee, entries, state, today, baseUrl, policy) {
-  const status = { pending: '승인 대기', confirmed: '확정', cancelled: '대근 배정 해제' }[request.status];
+  const status = { pending: '승인 대기', confirmed: '배정 완료', cancelled: '대근 배정 해제' }[request.status];
+  const notice = { pending: '대근 승인 대기 안내', confirmed: '대근 배정 안내', cancelled: '대근 배정 해제 안내' }[request.status];
   const without = createSchedule({ ...state, requests: state.requests.filter(r => r.id !== request.id) }, today, policy);
   const changes = entries.map(c => {
     const original = without.shift(employee.id, c.date) || '-';
     const assigned = c.shift === '대일' ? '일(대근)' : c.shift === '대근' ? '대근' : c.shift + '(대근)';
     return { date: c.date, from: request.status === 'cancelled' ? assigned : original, to: request.status === 'cancelled' ? original : assigned };
   });
-  const title = employee.name + '님 대근 ' + status + ' 안내';
+  const title = employee.name + '님 ' + notice;
   const badge = request.status === 'pending' ? [WEB.amberBg, WEB.amber] : request.status === 'cancelled' ? [WEB.head, WEB.muted] : [WEB.sub, WEB.subText];
   const rows = changes.map(row => [escapeHtml(row.date), escapeHtml(row.from), '<strong style="color:' + badge[1] + ';background-color:' + badge[0] + ';border-radius:8px;padding:5px 8px;">' + escapeHtml(row.to) + '</strong>']);
-  return { subject: '[NQC 대근 알림] ' + entries[0].date + ' ' + status,
+  return { subject: '[NQC ' + notice + '] ' + entries[0].date,
     text: title + '\n' + changes.map(row => row.date + '  ' + row.from + ' → ' + row.to).join('\n') + '\n' + baseUrl,
     html: wrap('<h2 style="margin:0 0 10px;font-size:22px;">' + escapeHtml(title) + '</h2><p><strong style="background-color:' + badge[0] + ';color:' + badge[1] + ';padding:5px 10px;border-radius:999px;">' + status + '</strong></p>' + summaryTable(['대근 일자', '기존 근무', '변경 근무'], rows) + footer(baseUrl)) };
 }
