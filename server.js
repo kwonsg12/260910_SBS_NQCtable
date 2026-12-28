@@ -16,6 +16,7 @@ const { readFileSync, existsSync } = require('node:fs');
 const { createHash } = require('node:crypto');
 const { notifyApprovers, getBaseUrl } = require('./notifier');
 const { startDigestScheduler } = require('./digest');
+const { createMonthlyMailer } = require('./monthly-schedule-mail');
 const { createWorkbook } = require('./excel-export');
 const { createMyScheduleMailer } = require('./my-schedule-mail');
 const { saveMonthlyBackup, startBackupScheduler } = require('./backup');
@@ -28,6 +29,7 @@ const tcHolidayPolicyFrom = getTcHolidayPolicyFrom();
 // 월 근무표 확정이 승인되면 서버 PC 에 엑셀·JSON 확정본을 남긴다(backup.js).
 const security = createSecurity({ db, getState, setState, onMonthlyApproved: version => saveMonthlyBackup(version) });
 const mailMySchedule = createMyScheduleMailer({ getState, security });
+const monthlyMailer = createMonthlyMailer({ db, getState, policy: tcHolidayPolicyFrom });
 // 화면 안의 <script> 만 실행을 허락한다(CSP 해시). 근무표와 교대 앱(shift/) 두 화면이다.
 // shift/ 가 없는 복사본(테스트 등)에서도 서버는 떠야 하므로 없으면 건너뛴다.
 function inlineScriptHashes(file) {
@@ -58,6 +60,7 @@ const publicFiles = new Map([
   ['/index', 'index.html'],
   ['/index.html', 'index.html'],
   ['/sbs-logo.png', 'sbs-logo.png'],
+  ['/schedule-core.js', 'schedule-core.js'],
   // 교대 앱(NQCshift "교대온 간단"): 메일로 받은 내 근무표 CSV 를 휴대폰에서 오늘·내일·달력으로 본다.
   // 사내망 주소 http://<서버>/down/ (2026-11-27 사용자가 /shift/ 에서 바꿈, 예전 주소는 아래에서 넘겨 준다).
   // 메일 링크는 팀 GitHub Pages(SHIFT_APP_URL). 원본은 github.com/sbsnqc4821/NQCshift. 파일은 shift/ 폴더 그대로.
@@ -91,8 +94,14 @@ app.post('/api/auth/employee/pin', (req, res) => res.json(security.changeEmploye
 app.post('/api/auth/approver', (req, res) => res.json(security.approverLogin(req)));
 // 화면에서 사용자 동작이 있으면 로그인 유지 시간을 다시 15분으로 늘린다.
 app.post('/api/auth/touch', (req, res) => res.json(security.touch(req)));
-app.post('/api/approvals/decision', (req, res) => res.json(security.decide(req)));
-app.post('/api/requests/cancel', (req, res) => res.json(security.cancelOwn(req)));
+app.post('/api/approvals/decision', (req, res) => {
+  res.json(security.decide(req));
+  monthlyMailer.wake();
+});
+app.post('/api/requests/cancel', (req, res) => {
+  res.json(security.cancelOwn(req));
+  monthlyMailer.wake();
+});
 
 // 편집 잠금: 관리자/직원 중 한 명만 동시에 편집하게 막는다. 상태 조회는 로그인 없이도
 // 볼 수 있어야 로그인 전에 "OOO님이 편집 중"임을 미리 안내할 수 있다.
@@ -132,6 +141,7 @@ app.get('/api/state', (req, res) => {
 // 검증·PIN 보호·버전 충돌 처리는 security.save가 전담한다.
 app.post('/api/state', (req, res) => {
   res.json(security.save(req));
+  monthlyMailer.wake();
 });
 
 // 승인 요청이 생기면 브라우저가 이 엔드포인트를 호출한다. 실제 메일 발송은
@@ -168,5 +178,6 @@ app.listen(PORT, '0.0.0.0', () => {
     ? `메일 발송: ${process.env.SMTP_HOST}:${process.env.SMTP_PORT || 25}`
     : '메일 발송: 미설정 (.env에 SMTP_HOST를 넣으면 활성화됩니다)');
   startDigestScheduler();
+  monthlyMailer.start();
   startBackupScheduler({ backupTo });
 });

@@ -7,7 +7,7 @@ const { validateSave } = require('../security');
 
 // 관리자가 근무표 칸에 직접 넣은 휴가/대일을 직원 명의의 확정 휴가 신청으로 바꾸는 규칙.
 const html = readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+const script = require('node:fs').readFileSync(path.join(__dirname, '..', 'schedule-core.js'), 'utf8').replace(/\r\n/g, '\n') + '\n' + html.match(/<script>([\s\S]*?)<\/script>/)[1];
 function source(name) {
   const start = script.indexOf('  function ' + name + '(');
   assert.notEqual(start, -1, name);

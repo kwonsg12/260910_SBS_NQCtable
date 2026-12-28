@@ -8,7 +8,7 @@ const { employeeName, formerEmployeeName } = require('../employeeNames');
 const { validateSave } = require('../security');
 
 const html = readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+const script = require('node:fs').readFileSync(path.join(__dirname, '..', 'schedule-core.js'), 'utf8').replace(/\r\n/g, '\n') + '\n' + html.match(/<script>([\s\S]*?)<\/script>/)[1];
 function source(name) {
   const start = script.indexOf('  function ' + name + '(');
   assert.notEqual(start, -1, name);
