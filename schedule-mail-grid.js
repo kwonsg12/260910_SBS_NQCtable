@@ -12,17 +12,24 @@ const calculation = new vm.Script(core + `
     const dates = Array.from({length: new Date(year, monthIndex + 1, 0).getDate()}, (_, i) => new Date(year, monthIndex, i + 1));
     const rows = scheduleGroups(getActiveStaff(year, monthIndex), year, monthIndex).flatMap(group => group.staff.map(emp => ({
       id: emp.id, name: emp.name, type: emp.scheduleType,
-      cells: dates.map(date => {
+      cells: dates.map((date, index) => {
         if (!emp.scheduleDays.includes(date.getDate())) return { shift: '', kind: '' };
         const shift = effectiveShift(emp.id, date) || '';
-        return { shift, kind: shiftKind(emp.id, date, shift) };
+        const range = getScheduleRange(emp.id, date);
+        let span = 1;
+        while (range && index + span < dates.length && emp.scheduleDays.includes(index + span + 1) && fmt(dates[index + span]) <= range.endDate) span++;
+        return { shift, kind: shiftKind(emp.id, date, shift), span, protected: isProtectedOn(emp.id, date) };
       })
     })));
-    return { rows, holidays: dates.map(date => !!getHolidayInfo(date)) };
+    const days = dates.map(date => {
+      const info = getHolidayInfo(date);
+      return { day: date.getDate(), weekday: date.getDay(), holiday: !!info, label: info ? shortHolidayName(info.name) : ['일','월','화','수','목','금','토'][date.getDay()] };
+    });
+    return { rows, days, holidays: days.map(day => day.holiday) };
   }
 `, { filename: 'schedule-core.js' });
 function createSchedule(state, today, tcHolidayPolicyFrom = today) {
-  const normalized = { ...state, requests: state.requests || [], scheduleRanges: state.scheduleRanges || [],
+  const normalized = { ...state, requests: state.requests || [], protects: state.protects || [], scheduleRanges: state.scheduleRanges || [],
     scheduleOverrides: state.scheduleOverrides || {}, scheduleSnapshots: state.scheduleSnapshots || {} };
   const context = vm.createContext({ STATE: normalized, EMPLOYEES: normalized.employees || [], today,
     tcHolidayPolicyFrom, stateHolidayMap: {} });

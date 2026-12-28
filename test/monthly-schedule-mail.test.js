@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { DatabaseSync } = require('node:sqlite');
-const { buildPreview, createMonthlyMailer } = require('../monthly-schedule-mail');
+const { buildPreview, buildApproverPreview, createMonthlyMailer } = require('../monthly-schedule-mail');
 const { createSchedule } = require('../schedule-mail-grid');
 
 const at = value => new Date(value + '+09:00');
@@ -45,11 +45,19 @@ test('HTML 근무표: 한 달 전체, 휴가·야/조 대근 색상 및 텍스�
   assert.match(mail.subject, /2027년 1월/);
   assert.match(mail.html, /&lt;A&gt;/);
   assert.doesNotMatch(mail.html, /<A>/);
-  assert.equal((mail.html.match(/<td /g) || []).length, 4 * 31);
-  assert.match(mail.html, /background:#fde4e9[^>]*>휴가/);
-  assert.match(mail.html, /background:#dcf2e6[^>]*>야\(대\)/);
-  assert.match(mail.html, /background:#dcf2e6[^>]*>대일/);
-  assert.match(mail.html, /31<br>일/);
+  assert.equal((mail.html.match(/<td class="shift-cell"/g) || []).length, 4 * 31 - 2);
+  assert.match(mail.html, /<th colspan="2" rowspan="2"[^>]*>구분/);
+  assert.match(mail.html, /<td class="grp" width="44" rowspan="4"[^>]*>NC/);
+  assert.match(mail.html, /class="row-date"/);
+  assert.match(mail.html, /class="row-week"/);
+  assert.equal((mail.html.match(/<col width="\d+">/g) || []).length, 33);
+  assert.match(mail.html, /bgcolor="#fcefa8"[^>]*>휴가/);
+  assert.match(mail.html, /bgcolor="#d3efc2"[^>]*>야/);
+  assert.match(mail.html, /bgcolor="#d3efc2"[^>]*>대일/);
+  assert.match(mail.html, /bgcolor="#eef3fc"[^>]*>31<\/th>/);
+  assert.match(mail.html, /bgcolor="#eef3fc"[^>]*>신정<\/th>/);
+  assert.match(mail.html, /colspan="3"/);
+  assert.doesNotMatch(mail.html, /#fde4e9|#fcf0d3|#e5e6f8|#f2e5f3/);
   assert.equal(createSchedule(state, '2028-01-24').monthRows(2028, 1).holidays.length, 29);
 });
 
@@ -137,4 +145,37 @@ test('같은 계산 컨텍스트에서 이전 근무 형태 데이터도 해당 
   const row = jan.rows.find(r => r.id === 'new');
   assert.equal(row.type, 'NC');
   assert.equal(schedule.shift('new', '2027-01-05'), row.cells[4].shift);
+});
+
+test('25일 승인담당자 전용 메일: 근무표 아래 휴가·대근·승인 대기 정리, 담당자별 승인 링크, 중복 방지', async t => {
+  const f = setup(t);
+  f.state.approvers = [{ id: 'manager1', name: '담당1', email: 'manager1@example.invalid' }, { id: 'manager2', name: '담당2', email: 'manager2@example.invalid' }];
+  f.state.employees.push({ id: 'tc', name: '상일근', workType: 'TC', email: 'tc@example.invalid' });
+  const request = leave(); request.type = 'set'; f.state.requests.push(request);
+  f.state.approvals = [{ id: 'approval-1', type: 'monthly', refId: '2027-01', title: '1월 확정 요청', summary: '검토', status: 'pending', approverIds: ['manager1'] },
+    { id: 'old-approval', type: 'monthly', refId: '2026-12', title: '지난 달', status: 'pending', approverIds: ['manager1'] }];
+  const mailer = f.make();
+  f.time('2026-12-24T23:59:59');
+  await mailer.tick();
+  assert.equal(f.sent.filter(args => args[0].startsWith('manager')).length, 0);
+  f.time('2026-12-25T00:00:00');
+  f.fail('manager2@example.invalid');
+  await mailer.tick();
+  assert.equal(f.sent.filter(args => args[0].startsWith('manager')).length, 1);
+  f.fail('');
+  await f.make().tick();
+  const managers = f.sent.filter(args => args[0].startsWith('manager'));
+  assert.equal(managers.length, 2);
+  const first = managers.find(args => args[0] === 'manager1@example.invalid');
+  assert.match(first[1], /확정 검토/);
+  assert.match(first[3], /class="grp"[^>]*>TC/);
+  assert.ok(first[3].indexOf('class="grid"') < first[3].indexOf('휴가 신청 현황'));
+  assert.match(first[3], /휴가 신청 현황 \(1건\)/);
+  assert.match(first[3], /대근 배정 현황 \(1건\)/);
+  assert.match(first[3], /승인 대기 \(1건\)/);
+  assert.match(first[3], /\?approve=approval-1/);
+  assert.doesNotMatch(first[3], /old-approval/);
+  assert.match(managers.find(args => args[0] === 'manager2@example.invalid')[3], /승인 대기 \(0건\)/);
+  await f.make().tick();
+  assert.equal(f.sent.filter(args => args[0].startsWith('manager')).length, 2);
 });

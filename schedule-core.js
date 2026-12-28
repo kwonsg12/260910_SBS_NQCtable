@@ -356,3 +356,31 @@
   function isStandardShift(value){
     return ['일', '야', '조', 'O', '휴가', '대일', '대근'].includes(value);
   }
+
+  // 그 날 비번 보장이 걸려 있는가. 보장의 목적 자체가 "이 날은 대근 못 선다"를 미리 못 박는 것이라
+  // 승인(approved)뿐 아니라 승인 대기(pending)도 대근 후보에서 제외한다. 반려/취소된 건은 제외 대상이 아니다.
+  function isActiveProtection(protection){
+    return protection.status !== 'rejected' && protection.status !== 'cancelled';
+  }
+  // 비번 보장은 교대근무(NC)에만 뜻이 있다. 상일근(TC)·파견사원은 대근에 배정되지 않는다.
+  // 교대 예정일 때 신청해 둔 보장은 인계 취소·TC 전환 뒤에도 기록으로 남으므로, 그 날짜의 근무 형태로 적용 여부를 판단한다.
+  function isProtectionApplicable(empId, date){
+    const employee = EMPLOYEES.find(e => e.id === empId);
+    // 완전 삭제된 직원은 근무 형태를 알 수 없으므로 지난 기록을 그대로 보여 준다.
+    return !employee || workTypeOf(employee, date) === 'NC';
+  }
+  function isProtectedOn(empId, date){
+    const value = fmt(date);
+    return STATE.protects.some(p => p.empId === empId && p.date === value && isActiveProtection(p)) && isProtectionApplicable(empId, date);
+  }
+
+  // 요일 줄 칸이 좁아서 긴 휴일 이름은 줄여 쓴다(마우스를 올리면 원래 이름이 보인다).
+  // 이름은 기본 목록과 휴일 API(localName) 두 곳에서 오므로 띄어쓰기를 빼고 맞춘다.
+  const HOLIDAY_SHORT_NAMES = { '기독탄신일': '성탄절', '크리스마스': '성탄절', '부처님오신날': '석탄일', '석가탄신일': '석탄일', '임시공휴일': '임시휴일' };
+  function shortHolidayName(name){
+    const key = String(name || '').replace(/\s+/g, '');
+    if (HOLIDAY_SHORT_NAMES[key]) return HOLIDAY_SHORT_NAMES[key];
+    if (key.includes('대체')) return '대체휴일';
+    if (key.includes('선거')) return '선거일';
+    return key;
+  }
