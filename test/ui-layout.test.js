@@ -389,7 +389,7 @@ function renderGrid({ today, month = 11, holidays = {}, range = null }) {
     renderedTodayKey: '', employeeToken: '', employeeUntil: 0, employeeId: '', WEEKDAY_KO: ['일', '월', '화', '수', '목', '금', '토'], fmt,
     $: selector => selector === '#scheduleTable' ? table : {}, getCurrentMonthView: () => ({ year: 2026, monthIndex: month }), setCurrentMonthView: noop,
     renderMonthlyApprovalStatus: noop, renderApprovalBlock: noop, renderNotesSection: noop, renderPersonFilters: noop, renderSheetHint: noop, renderScheduleRail: noop,
-    getToday: () => new Date(today + 'T00:00:00'), isLocked: () => false, lockMomentFor: () => new Date(2026, 10, 25),
+    getToday: () => new Date(today + 'T00:00:00'), isLocked: () => false, lockMomentFor: () => new Date(2026, 10, 25), lockMomentLabel: () => '2026.11.25(수) 12:00',
     getHolidayInfo: d => holidays[fmt(d)] ? { name: holidays[fmt(d)] } : null, shortHolidayName: name => name, escapeAttribute: String,
     getActiveStaff: () => [], focusedEmployeeId: () => '', scheduleGroups: () => [{ label: 'NC', staff: ['a', 'b'].map(id => ({ id, name: id, scheduleType: 'NC', scheduleDays: days })) }],
     getScheduleRange: (id, d) => id === 'b' && range && range.startDate <= fmt(d) && fmt(d) <= range.endDate ? range : null,

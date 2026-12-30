@@ -18,7 +18,7 @@ const functions = ['fmt', 'stripTime', 'addDays', 'dateInRange', 'dayIndex', 'wo
   'isDispatchedDayWorker', 'dispatchedNameKey', 'dayWorkerName', 'rotationRoleAt', 'isRoutineWorker', 'workTypeOf', 'staffOrderDate', 'getOrderedEmployeeIds', 'getActiveStaff',
   'isEmployeeActiveOnDate', 'getRotationAnchorFor', 'rotationShift', 'getHolidayInfo', 'isWeekendOrHoliday', 'baseShift', 'shiftKey', 'isPastDate',
   'getScheduleRange', 'findChainAssignment', 'calculatedShift', 'tcHolidayOverrideIgnored', 'getShiftForDate', 'effectiveShift', 'snapshotHistoricalSchedule', 'bulkFillValueFor',
-  'scheduleGroups', 'buildExcelPayload', 'shiftKind', 'isSubstituteShift', 'isStandardShift',
+  'scheduleGroups', 'excelPayload', 'buildExcelPayload', 'shiftKind', 'isSubstituteShift', 'isStandardShift',
   'wtOrderFor', 'recordStaffDisplayOrder', 'insertLegacyStaffOrder', 'wtRoutineIds', 'wtRoutineNames', 'wtHandoverCandidates', 'staffEventIds', 'staffEventList', 'staffEventsFor', 'laterStaffEvent', 'staffChangeLinked', 'staffEventUndoError', 'legacyAnchorMatches',
   'legacyRepairOptions', 'prepareLegacyRepair', 'removeStaffEventData',
   'withStaffEventRemoved', 'staffAdaptationPeriods', 'staffAdaptationHistory', 'staffNeedsOnboarding', 'staffImpact', 'staffAffectedMonths', 'wtPlan', 'wtApply', 'cancelStaffEvent',
@@ -42,7 +42,7 @@ function fixture({ extra = true, history = true } = {}) {
   let ids = 0;
   const c = vm.createContext({ Date: FixedDate, EMPLOYEES: employees, STATE: state, ROUTINE_HEADCOUNT: 4,
     WORK_TYPES: ['NC', 'TC', 'dispatch'], CYCLE: ['일', '야', '조', 'O'], DEFAULT_DAY_WORKER_NAME: '파견', ANCHOR: new FixedDate(2026, 7, 1),
-    COMPANY_HOLIDAYS: { '2026-12-24': '창립기념일' }, FIXED_PUBLIC_HOLIDAYS: { '12-25': '성탄절' }, LUNAR_HOLIDAYS: {}, stateHolidayMap: {},
+    COMPANY_HOLIDAYS: { '12-24': '창립기념일' }, FIXED_PUBLIC_HOLIDAYS: { '12-25': '성탄절' }, FIXED_PUBLIC_HOLIDAYS_SINCE: {}, LUNAR_HOLIDAYS: {}, stateHolidayMap: {},
     tcHolidayPolicyFrom: '2026-11-27',
     getToday: () => new FixedDate(), getApprovalLines:()=>[], uid: () => `test_${++ids}`, empName: id => c.EMPLOYEES.find(e => e.id === id)?.name || id,
     pendingBulkFills: [], pendingScheduleRanges: [], scheduleEditorEdits: {}, cloneValue: v => v === undefined ? undefined : json(v),

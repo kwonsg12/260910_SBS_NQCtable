@@ -5,6 +5,8 @@ const { buildPreview, buildApproverPreview, createMonthlyMailer } = require('../
 const { createSchedule } = require('../schedule-mail-grid');
 
 const at = value => new Date(value + '+09:00');
+// 2027년 1월 근무표의 신청 기준일은 2026-12-25(성탄절)가 휴일이라 전 근무일인 2026-12-24(목) 12:00 이다.
+// 근무자 사전 안내는 그 24시간 전(12-23 12:00), 담당자 검토 안내는 기준일(12-24 12:00)에 나간다.
 function fixture() {
   return {
     employees: ['a', 'b', 'c', 'd'].map((id, phase) => ({ id, name: id === 'a' ? '<A>' : id, phase,
@@ -16,13 +18,13 @@ function leave(submittedAt = '2026-12-24T09:00:00+09:00', status = 'confirmed', 
   return { id: `request-${submittedAt}-${startDate}`, empId: 'a', submittedAt, status, startDate,
     chain: [{ empId: 'a', date: startDate, shift: '휴가', label: '휴가' }, { empId: 'b', date: startDate, shift: '야', label: '대근 투입(야)' }] };
 }
-function setup(t, state = fixture()) {
+function setup(t, state = fixture(), { admins = () => [] } = {}) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  let now = at('2026-12-23T23:59:00'), fail = '', enabled = true;
+  let now = at('2026-12-23T11:59:00'), fail = '', enabled = true;
   const sent = [], attempts = [];
   const make = () => createMonthlyMailer({ db, getState: () => ({ state }), policy: '2026-11-27',
-    ready: () => enabled, clock: () => now, baseUrl: () => 'http://localhost:8000',
+    ready: () => enabled, clock: () => now, baseUrl: () => 'http://localhost:8000', admins,
     send: async (...args) => { attempts.push(args); if (args[0] === fail) return { ok: false }; sent.push(args); return { ok: true }; } });
   return { db, state, make, sent, attempts, time: value => { now = at(value); }, fail: email => { fail = email; }, ready: value => { enabled = value; } };
 }
@@ -67,14 +69,14 @@ test('HTML 근무표: 한 달 전체, 휴가·야/조 대근 색상 및 텍스�
   }
 });
 
-test('24일 0시 KST부터 다음 달 안내, 실패한 주소만 재시도 및 재시작 중복 방지', async t => {
+test('신청 기준일 24시간 전부터 다음 달 안내, 실패한 주소만 재시도 및 재시작 중복 방지', async t => {
   const f = setup(t);
   f.state.employees.push({ id: 'old', name: '퇴사', email: 'old@example.invalid', endDate: '2026-12-20' });
   f.state.employees.push({ id: 'dup', name: '동일 주소', email: 'A@example.invalid', workType: 'TC' });
   const mailer = f.make();
   await mailer.tick();
   assert.equal(f.sent.length, 0);
-  f.time('2026-12-24T00:00:00');
+  f.time('2026-12-23T12:00:00');
   f.fail('b@example.invalid');
   await mailer.tick();
   assert.equal(f.sent.length, 3);
@@ -86,14 +88,14 @@ test('24일 0시 KST부터 다음 달 안내, 실패한 주소만 재시도 및 
   assert.equal(f.sent.length, 4);
 });
 
-test('24일 접수된 익월 휴가의 대근 당사자에게만 배정/취소 안내, 이전·이후 신청 제외', async t => {
+test('사전 안내 뒤 신청 기준일 전까지 접수된 익월 휴가의 대근 당사자에게만 배정/취소 안내, 이전·이후 신청 제외', async t => {
   const f = setup(t);
-  f.time('2026-12-24T10:00:00');
+  f.time('2026-12-24T13:00:00');
   const mailer = f.make();
   await mailer.tick();
   f.sent.length = 0;
   const request = leave();
-  f.state.requests.push(request, leave('2026-12-23T23:59:59+09:00'), leave('2026-12-24T09:00:00+09:00', 'confirmed', '2026-12-30'), leave('2026-12-25T00:00:00+09:00'));
+  f.state.requests.push(request, leave('2026-12-23T11:59:59+09:00'), leave('2026-12-24T09:00:00+09:00', 'confirmed', '2026-12-30'), leave('2026-12-24T12:00:00+09:00'));
   await mailer.tick();
   assert.equal(f.sent.length, 1);
   assert.equal(f.sent[0][0], 'b@example.invalid');
@@ -156,7 +158,7 @@ test('같은 계산 컨텍스트에서 이전 근무 형태 데이터도 해당 
   assert.equal(schedule.shift('new', '2027-01-05'), row.cells[4].shift);
 });
 
-test('25일 승인담당자 전용 메일: 근무표 아래 휴가·대근·승인 대기 정리, 담당자별 승인 링크, 중복 방지', async t => {
+test('신청 기준일 승인담당자 전용 메일: 근무표 아래 휴가·대근·승인 대기 정리, 담당자별 승인 링크, 중복 방지', async t => {
   const f = setup(t);
   f.state.approvers = [{ id: 'manager1', name: '담당1', email: 'manager1@example.invalid' }, { id: 'manager2', name: '담당2', email: 'manager2@example.invalid' }];
   f.state.employees.push({ id: 'tc', name: '상일근', workType: 'TC', email: 'tc@example.invalid' });
@@ -164,10 +166,10 @@ test('25일 승인담당자 전용 메일: 근무표 아래 휴가·대근·승�
   f.state.approvals = [{ id: 'approval-1', type: 'monthly', refId: '2027-01', title: '1월 확정 요청', summary: '검토', status: 'pending', approverIds: ['manager1'] },
     { id: 'old-approval', type: 'monthly', refId: '2026-12', title: '지난 달', status: 'pending', approverIds: ['manager1'] }];
   const mailer = f.make();
-  f.time('2026-12-24T23:59:59');
+  f.time('2026-12-24T11:59:59');
   await mailer.tick();
   assert.equal(f.sent.filter(args => args[0].startsWith('manager')).length, 0);
-  f.time('2026-12-25T00:00:00');
+  f.time('2026-12-24T12:00:00');
   f.fail('manager2@example.invalid');
   await mailer.tick();
   assert.equal(f.sent.filter(args => args[0].startsWith('manager')).length, 1);
@@ -189,4 +191,45 @@ test('25일 승인담당자 전용 메일: 근무표 아래 휴가·대근·승�
   assert.match(managers.find(args => args[0] === 'manager2@example.invalid')[3], /승인 대기 \(0건\)/);
   await f.make().tick();
   assert.equal(f.sent.filter(args => args[0].startsWith('manager')).length, 2);
+});
+
+test('신청 기준일이 휴일이면 전 근무일 12:00 로 당겨지고 메일 시점도 함께 당겨진다', async t => {
+  // 2027년 10월 근무표: 2027-09-25 가 토요일이라 기준일은 2027-09-24(금) 12:00.
+  const f = setup(t);
+  f.state.approvers = [{ id: 'manager1', name: '담당1', email: 'manager1@example.invalid' }];
+  const mailer = f.make();
+  f.time('2027-09-23T11:59:00');
+  await mailer.tick();
+  assert.equal(f.sent.length, 0);
+  f.time('2027-09-23T12:00:00');
+  await mailer.tick();
+  assert.equal(f.sent.length, 4);
+  assert.ok(f.sent.every(args => args[1].includes('2027년 10월') && args[2].includes('9월 24일(금) 12:00')));
+  f.time('2027-09-24T11:59:00');
+  await mailer.tick();
+  assert.equal(f.sent.filter(args => args[0].startsWith('manager')).length, 0);
+  f.time('2027-09-24T12:00:00');
+  await mailer.tick();
+  assert.equal(f.sent.filter(args => args[0].startsWith('manager')).length, 1);
+});
+
+test('시스템 관리자(ADMIN_EMAIL)도 담당자 검토 안내를 받고, 승인 대기는 전체를 본다. 담당자와 같은 주소면 한 통', async t => {
+  const previous = process.env.ADMIN_EMAIL;
+  t.after(() => { if (previous === undefined) delete process.env.ADMIN_EMAIL; else process.env.ADMIN_EMAIL = previous; });
+  process.env.ADMIN_EMAIL = 'boss@example.invalid, Manager1@example.invalid, 잘못된주소';
+  const f = setup(t, undefined, { admins: require('../notifier').adminEmails });
+  f.state.approvers = [{ id: 'manager1', name: '담당1', email: 'manager1@example.invalid' }];
+  f.state.approvals = [{ id: 'approval-mine', type: 'monthly', refId: '2027-01', title: '1월 확정 요청', status: 'pending', approverIds: ['manager1'] },
+    { id: 'approval-other', type: 'monthly', refId: '2027-01', title: '다른 담당 요청', status: 'pending', approverIds: ['someone'] }];
+  f.time('2026-12-24T12:00:00');
+  await f.make().tick();
+  const boss = f.sent.filter(args => args[0] === 'boss@example.invalid');
+  assert.equal(boss.length, 1, '관리자는 근무자용 사전 안내는 받지 않고 검토 안내 한 통만 받는다');
+  assert.match(boss[0][1], /확정 검토/);
+  assert.match(boss[0][3], /승인 대기 \(2건\)/);
+  const manager = f.sent.filter(args => args[0].toLowerCase() === 'manager1@example.invalid');
+  assert.equal(manager.length, 1);
+  assert.match(manager[0][3], /승인 대기 \(2건\)/, '관리자 주소와 같은 담당자는 관리자용(전체) 내용으로 한 통');
+  await f.make().tick();
+  assert.equal(f.sent.filter(args => args[0] === 'boss@example.invalid').length, 1);
 });

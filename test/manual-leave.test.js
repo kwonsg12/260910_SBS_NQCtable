@@ -116,7 +116,7 @@ test('서버: 관리자만 enteredBy=admin 확정 휴가를 넣을 수 있다', 
   assert.throws(() => validateSave(old, withRequest({ status: 'pending', enteredBy: 'admin' }), true), /승인 결과/);
 });
 
-test('서버: 휴가 자동 확정은 전달 마감 전 신청이거나 상일근·파견사원 본인 휴가일 때만 받는다', () => {
+test('서버: 휴가 자동 확정은 신청 기준일(전달 25일 12:00, 휴일이면 전 근무일) 전 신청이거나 상일근·파견사원 본인 휴가일 때만 받는다', () => {
   const kst = value => Date.parse(value + '+09:00');
   const old = {
     employees: [{ id: 'nc', name: 'nc', workType: 'NC' }, { id: 'sub', name: 'sub', workType: 'NC' }, { id: 'tc', name: 'tc', workType: 'TC' },
@@ -130,10 +130,13 @@ test('서버: 휴가 자동 확정은 전달 마감 전 신청이거나 상일�
     const realNow = Date.now; Date.now = () => kst(now);
     try { validateSave(old, next, false, empId); return ''; } catch (error) { return error.message; } finally { Date.now = realNow; }
   };
-  assert.equal(check('2099-02-24T23:59:00', 'nc', '2099-03-10', ['sub']), '');
-  assert.match(check('2099-02-25T00:10:00', 'nc', '2099-03-10', ['sub']), /마감/);
-  assert.equal(check('2098-12-24T12:00:00', 'nc', '2099-01-10', ['sub']), '', '1월 휴가의 마감은 전년 12월');
-  assert.match(check('2098-12-26T12:00:00', 'nc', '2099-01-10', ['sub']), /마감/);
+  // 신청 기준일: 전달 25일 12:00(한국 시간), 휴일이면 전 근무일 12:00. 5분 여유를 둔다.
+  assert.equal(check('2099-02-25T11:59:00', 'nc', '2099-03-10', ['sub']), '');
+  assert.equal(check('2099-02-25T12:04:00', 'nc', '2099-03-10', ['sub']), '', '기준 시각 직후 5분은 저장 지연 여유');
+  assert.match(check('2099-02-25T12:10:00', 'nc', '2099-03-10', ['sub']), /마감/);
+  // 2098-12-25 는 성탄절이라 1월 휴가의 기준일은 전 근무일인 12-24(수) 12:00.
+  assert.equal(check('2098-12-24T11:59:00', 'nc', '2099-01-10', ['sub']), '', '1월 휴가의 마감은 전년 12월');
+  assert.match(check('2098-12-24T12:10:00', 'nc', '2099-01-10', ['sub']), /마감/, '휴일이면 전 근무일로 당겨진다');
   assert.equal(check('2099-03-09T12:00:00', 'tc', '2099-03-10'), '');
   assert.equal(check('2099-03-09T12:00:00', 'day', '2099-03-10'), '');
   // 상일근이라도 남에게 대근을 붙이거나, 그 날짜에 이미 교대근무면 자동 확정하지 않는다.

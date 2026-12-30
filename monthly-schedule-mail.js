@@ -1,5 +1,5 @@
-const { createSchedule } = require('./schedule-mail-grid');
-const { sendMail, isMailConfigured, getBaseUrl } = require('./notifier');
+const { createSchedule, applicationDeadline } = require('./schedule-mail-grid');
+const { sendMail, isMailConfigured, getBaseUrl, adminEmails } = require('./notifier');
 const { employeeName } = require('./employeeNames');
 
 const EMAIL = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
@@ -16,6 +16,7 @@ const GROUP_WIDTH = 38;
 const NAME_WIDTH = 76;
 const font = "'Inter','Noto Sans KR','Malgun Gothic',Arial,sans-serif";
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const DAY_MS = 24 * 60 * 60 * 1000;
 const kst = date => new Date(date.getTime() + 9 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
 const nextMonth = today => new Date(Date.UTC(+today.slice(0, 4), +today.slice(5, 7), 1)).toISOString().slice(0, 7);
 const emailOf = emp => typeof emp?.email === 'string' && EMAIL.test(emp.email.trim()) ? emp.email.trim() : '';
@@ -89,9 +90,19 @@ function renderSchedule(state, month, now, policy, includeAll = false) {
   return { title, text, html };
 }
 
+// 신청 기준일(전달 25일 12:00, 휴일이면 전 근무일 12:00)을 '1월 25일(월) 12:00' 처럼 적는다.
+const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+function deadlineText(deadline) {
+  const [y, m, d] = deadline.date.split('-').map(Number);
+  return m + '월 ' + d + '일(' + WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()] + ') 12:00';
+}
+function monthDeadline(state, month) {
+  return applicationDeadline(state, +month.slice(0, 4), +month.slice(5, 7) - 1);
+}
+
 function buildPreview(state, month, now, baseUrl, policy) {
   const grid = renderSchedule(state, month, now, policy);
-  const note = '25일 00시 신청 기준일 전후로 휴가·대근 및 근무표가 변경될 수 있습니다. 최신 근무표를 확인해 주세요.';
+  const note = '신청 기준일(' + deadlineText(monthDeadline(state, month)) + ') 전후로 휴가·대근 및 근무표가 변경될 수 있습니다. 최신 근무표를 확인해 주세요.';
   return { subject: '[NQC 근무표] ' + grid.title + ' 사전 안내',
     text: grid.text + '\n' + note + '\n' + baseUrl,
     html: wrap(grid.html + '<p>' + note + '</p>' + footer(baseUrl)) };
@@ -104,13 +115,14 @@ function summaryTable(headers, rows, width = 540) {
 }
 const section = title => '<h3 style="font-size:16px;margin:20px 0 8px;color:' + WEB.text + ';">' + title + '</h3>';
 
+// approverIds 가 null 이면 시스템 관리자용: 승인 대기를 담당자 구분 없이 전부 보여 준다.
 function buildApproverPreview(state, month, now, baseUrl, policy, approverIds) {
   const grid = renderSchedule(state, month, now, policy, true);
   const inMonth = date => String(date).startsWith(month + '-');
   const requests = (state.requests || []).filter(r => inMonth(r.startDate) || (r.chain || []).some(c => inMonth(c.date)));
   const requestIds = new Set(requests.map(r => r.id));
   const protectIds = new Set((state.protects || []).filter(p => inMonth(p.date)).map(p => p.id));
-  const pending = (state.approvals || []).filter(a => a.status === 'pending' && (a.approverIds || []).some(id => approverIds.includes(id))
+  const pending = (state.approvals || []).filter(a => a.status === 'pending' && (!approverIds || (a.approverIds || []).some(id => approverIds.includes(id)))
     && ((a.type === 'monthly' && a.refId === month) || (['leave', 'leave-cancel'].includes(a.type) && requestIds.has(a.refId)) || (a.type === 'protect' && protectIds.has(a.refId))));
   const statusLabel = { confirmed: '확정', pending: '승인 대기', cancelled: '취소·반려' };
   const statusBadge = value => {
@@ -153,7 +165,7 @@ function buildChange(request, employee, entries, state, today, baseUrl, policy) 
 }
 // 메일별로 SQLite에 대기/성공 상태를 저장한다. 같은 메일을 동시에 처리하지 않고
 // 재시작 후에도 실패한 메일을 재시도한다. SMTP 성공 직후 DB 기록 전 장애는 재발송될 수 있다.
-function createMonthlyMailer({ db, getState, policy, send = sendMail, ready = isMailConfigured, baseUrl = getBaseUrl, clock = () => new Date() }) {
+function createMonthlyMailer({ db, getState, policy, send = sendMail, ready = isMailConfigured, baseUrl = getBaseUrl, clock = () => new Date(), admins = adminEmails }) {
   db.exec(`CREATE TABLE IF NOT EXISTS monthly_mail_outbox (
     id INTEGER PRIMARY KEY, event_key TEXT UNIQUE NOT NULL, recipient TEXT NOT NULL,
     subject TEXT NOT NULL, text TEXT NOT NULL, html TEXT NOT NULL, sent_at TEXT)`);
@@ -168,7 +180,10 @@ function createMonthlyMailer({ db, getState, policy, send = sendMail, ready = is
     const today = kst(now).slice(0, 10);
     const month = nextMonth(today);
     const url = baseUrl();
-    if (+today.slice(8) >= 24 && process.env.MONTHLY_PREVIEW_MAIL !== 'false') {
+    // 발송 시점은 익월 근무표의 신청 기준일(2026-12-30): 근무자 사전 안내는 기준일 24시간 전(보통 24일 12:00),
+    // 담당자·관리자 검토 안내는 기준일(보통 25일 12:00). 기준일이 휴일로 당겨지면 메일도 함께 당겨진다.
+    const deadline = monthDeadline(state, month).at;
+    if (now.getTime() >= deadline - DAY_MS && process.env.MONTHLY_PREVIEW_MAIL !== 'false') {
       let message;
       for (const emp of state.employees.filter(e => active(e, today, month))) {
         const to = emailOf(emp);
@@ -178,28 +193,39 @@ function createMonthlyMailer({ db, getState, policy, send = sendMail, ready = is
         add(key, to, message);
       }
     }
-    if (+today.slice(8) >= 25 && process.env.MONTHLY_APPROVER_MAIL !== 'false') {
+    if (now.getTime() >= deadline && process.env.MONTHLY_APPROVER_MAIL !== 'false') {
       const recipients = new Map();
+      const recipient = to => {
+        const key = 'approver:' + month + ':' + to.toLowerCase();
+        if (!recipients.has(key)) recipients.set(key, { to, ids: [], admin: false });
+        return recipients.get(key);
+      };
       for (const approver of state.approvers || []) {
         const to = emailOf(approver);
-        if (!to) continue;
-        const key = 'approver:' + month + ':' + to.toLowerCase();
-        if (!recipients.has(key)) recipients.set(key, { to, ids: [] });
-        recipients.get(key).ids.push(approver.id);
+        if (to) recipient(to).ids.push(approver.id);
       }
-      for (const [key, recipient] of recipients) {
-        if (!exists.get(key)) add(key, recipient.to, buildApproverPreview(state, month, now, url, policy, recipient.ids));
+      // 시스템 관리자(.env ADMIN_EMAIL)도 같은 검토 안내를 받는다. 승인 대기는 전체를 보여 준다.
+      for (const to of admins()) recipient(to).admin = true;
+      for (const [key, r] of recipients) {
+        if (!exists.get(key)) add(key, r.to, buildApproverPreview(state, month, now, url, policy, r.admin ? null : r.ids));
       }
     }
     if (process.env.LATE_SUBSTITUTE_MAIL === 'false') return;
+    // 사전 안내 메일(기준일 24시간 전)이 나간 뒤, 기준일 전까지 들어온 익월 휴가로 대근이 생기면 대근자에게 따로 알린다.
+    const deadlines = new Map();
+    const deadlineOf = target => {
+      if (!deadlines.has(target)) deadlines.set(target, monthDeadline(state, target).at);
+      return deadlines.get(target);
+    };
     for (const request of state.requests || []) {
       const submitted = new Date(request.submittedAt);
       if (!Number.isFinite(submitted.getTime()) || submitted > now) continue;
-      const day = kst(submitted).slice(0, 10);
-      if (!day.endsWith('-24') || !['pending', 'confirmed', 'cancelled'].includes(request.status)) continue;
+      if (!['pending', 'confirmed', 'cancelled'].includes(request.status) || !/^\d{4}-\d{2}-\d{2}$/.test(String(request.startDate))) continue;
       // 재시작 시에도 해당 익월의 변경을 복구하되, 지난 달의 신청은 새로 알리지 않는다.
-      const target = nextMonth(day);
-      if (target < today.slice(0, 7) || !String(request.startDate).startsWith(target + '-')) continue;
+      const target = request.startDate.slice(0, 7);
+      if (target < today.slice(0, 7)) continue;
+      const due = deadlineOf(target);
+      if (submitted.getTime() < due - DAY_MS || submitted.getTime() >= due) continue;
       const byEmployee = new Map();
       for (const c of request.chain || []) {
         if (c.empId === request.empId || !String(c.date).startsWith(target + '-')) continue;
