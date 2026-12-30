@@ -442,3 +442,22 @@ test('자정이 지나면 표를 한 번만 다시 그리고, 입력 중이면 �
   context.refreshTodayColumn(); context.refreshTodayColumn(); assert.equal(draws, 1);
   assert.match(script, /async function updateLiveClock\(\)\{\n    refreshTodayColumn\(\);/);
 });
+
+test('로그인하면 다른 달을 보고 있었어도 오늘이 있는 달 근무표로 돌아간다', () => {
+  const start = script.indexOf('  function finishLogin(');
+  const source = script.slice(start, script.indexOf('\n  }\n', start) + 4);
+  let view = { year: 2020, monthIndex: 0 }, clicked = 0, opened = 0;
+  const context = vm.createContext({
+    scheduleFocusEmp: 'a', Date,
+    setCurrentMonthView: (year, monthIndex) => { view = { year, monthIndex }; },
+    $: () => ({ click: () => { clicked++; } }),
+    document: { querySelector: () => null },
+    openApprovalFromLink: () => { opened++; }
+  });
+  vm.runInContext(source + '\nfinishLogin();', context);
+  const now = new Date();
+  assert.deepEqual(view, { year: now.getFullYear(), monthIndex: now.getMonth() });
+  assert.equal(clicked, 1, '근무표 화면으로 이동');
+  assert.equal(opened, 1);
+  assert.equal(context.scheduleFocusEmp, null);
+});
