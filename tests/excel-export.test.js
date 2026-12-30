@@ -198,29 +198,24 @@ test('legacy day worker name and shifts are not exported with or without TC', as
   await assert.rejects(createWorkbook({...payload(),dayWorkerName:'가'.repeat(51)}),{status:400});
 });
 
-test('day worker setting saves, reloads, renders and defaults for existing data', async () => {
+test('설정 화면에는 파견사원 이름 칸이 없고, 설정을 저장해도 예전에 저장한 일근 이름은 그대로 둔다', async () => {
   const html=await fs.readFile(path.join(__dirname,'../schedule-core.js'),'utf8') + '\n' + await fs.readFile(path.join(__dirname,'../index.html'),'utf8');
+  assert.doesNotMatch(html,/id="dayWorkerName"/,'파견사원은 직원 구성의 근무 형태로 정한다');
   const extract=(start,end)=>html.slice(html.indexOf(start),html.indexOf(end));
   const code=extract('  function normalizeState(raw = {}){','  function saveState()')
     +extract('  function renderSettings(){','  function applyApprovalLines(){')
     +extract('  function saveSettings(){','  function saveQuota(){');
-  const fields=new Map(); let saved;
+  const fields=new Map(); let saved={settings:{dayWorkerName:'다른 사원'}};
   const context={STATE:{settings:{},auditLogs:[]},EMPLOYEES:[],DEFAULT_STATION_NAME:'통합관제실',DEFAULT_DAY_WORKER_NAME:'이주형',
-    dayWorkerName:()=>{const n=String(context.STATE.settings.dayWorkerName||'').trim();return !n||n==='서예찬'?'이주형':n;},BASE_LOCK_DAY:25,STORE_KEY:'test',
+    dayWorkerName:()=>'이주형',BASE_LOCK_DAY:25,STORE_KEY:'test',
     $:id=>{if(!fields.has(id))fields.set(id,{value:''});return fields.get(id);},
     requireAdmin:()=>true,loadState:()=>context.normalizeState(saved),
     saveState:()=>{saved=JSON.parse(JSON.stringify(context.STATE));},
     getApprovalLines:()=>[],renderAll(){},updateLiveClock(){},showToast(){}};
   vm.createContext(context);vm.runInContext(code,context);
-  vm.runInContext('STATE=loadState();renderSettings()',context);
-  assert.equal(fields.get('#dayWorkerName').value,'이주형');
-  fields.get('#dayWorkerName').value='  변경 이름  ';
-  vm.runInContext('saveSettings();STATE=loadState();renderSettings()',context);
-  assert.equal(saved.settings.dayWorkerName,'변경 이름');
-  assert.equal(fields.get('#dayWorkerName').value,'변경 이름');
-  fields.get('#dayWorkerName').value='  ';
-  vm.runInContext('saveSettings();STATE=loadState();renderSettings()',context);
-  assert.equal(fields.get('#dayWorkerName').value,'이주형');
+  vm.runInContext('STATE=loadState();renderSettings();saveSettings();STATE=loadState()',context);
+  assert.equal(saved.settings.dayWorkerName,'다른 사원');
+  assert.equal(fields.has('#dayWorkerName'),false);
 });
 
 test('예전 기본값(서예찬)으로 저장된 일근 이름은 저장값은 그대로 두고 이주형으로 읽는다', async()=>{

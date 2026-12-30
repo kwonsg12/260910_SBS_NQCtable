@@ -1052,9 +1052,6 @@
         <div>
           <label>방송국명</label>
           <input type="text" id="stationName" placeholder="통합관제실">
-          <label for="dayWorkerName" style="margin-top:8px;">일근 묶음(파견사원) 이름</label>
-          <input type="text" id="dayWorkerName" maxlength="50" placeholder="이주형" aria-describedby="dayWorkerNameHelp">
-          <p id="dayWorkerNameHelp" class="muted">직원 구성에 등록된 이름과 같게 입력하세요. 해당 직원은 근무표의 TC 아래 "일근" 묶음에 표시되고, 평일은 일·토·일·공휴일은 O로 자동 배정됩니다. PDF와 엑셀에서는 제외됩니다. 비워두면 이주형입니다.</p>
         </div>
         <div>
           <label>휴일 자동 갱신 간격(시간)</label>
@@ -1775,9 +1772,16 @@
     const waiting = STATE.approvals.filter(a => a.status === 'pending' && a.approverIds?.includes(approverLoginId)).length;
     if (waiting) showToast(`승인 대기 ${waiting}건이 있습니다. [대근 · 승인 · 기록] 탭의 승인함에서 처리하세요.`);
   }
+  // 로그인하면 다른 달을 보고 있었더라도 오늘이 있는 달 근무표로 돌아간다(2026-12-30 사용자 요청).
   function finishLogin() {
     scheduleFocusEmp = null;
+    const today = new Date();
+    setCurrentMonthView(today.getFullYear(), today.getMonth());
     $('#mainTitleBtn').click();
+    // 표가 가로로 넘치는 좁은 화면에서도 오늘 열이 보이게 한다.
+    const todayCell = document.querySelector('#scheduleTable thead .is-today');
+    const gridWrap = todayCell?.closest('.gridwrap');
+    if (gridWrap && gridWrap.scrollWidth > gridWrap.clientWidth) gridWrap.scrollLeft = Math.max(0, todayCell.offsetLeft - (gridWrap.clientWidth - todayCell.offsetWidth) / 2);
     openApprovalFromLink();
   }
 
@@ -3865,7 +3869,6 @@
   function renderSettings(){
     const s = STATE.settings;
     if ($('#stationName')) $('#stationName').value = s.stationName || DEFAULT_STATION_NAME;
-    if ($('#dayWorkerName')) $('#dayWorkerName').value = dayWorkerName();
     if ($('#setSmtpHost')) $('#setSmtpHost').value = s.smtpHost || '';
     if ($('#setSmtpUser')) $('#setSmtpUser').value = s.smtpUser || '';
     if ($('#setSmtpPass')) $('#setSmtpPass').value = s.smtpPass || '';
@@ -3902,7 +3905,6 @@
     STATE.settings.smtpPass = $('#setSmtpPass').value;
     STATE.settings.quotaMax = Number($('#setQuotaMax').value) || 3;
     STATE.settings.stationName = $('#stationName').value.trim() || DEFAULT_STATION_NAME;
-    STATE.settings.dayWorkerName = $('#dayWorkerName').value.trim() || DEFAULT_DAY_WORKER_NAME;
     STATE.settings.holidaySyncHours = Number($('#holidaySyncHours').value) || 24;
     STATE.settings.holidayApiUrl = $('#holidayApiUrl').value.trim() || 'https://date.nager.at/api/v3/PublicHolidays';
     STATE.settings.lockDay = Number($('#lockDayInput').value) || BASE_LOCK_DAY;
@@ -4598,7 +4600,7 @@
     document.querySelectorAll('#staffPanelTabs [data-sp-tab]').forEach(button => {
       button.addEventListener('click', () => showPanelTab(button.dataset.spTab));
     });
-    const ADD_LABEL = { NC: '+ NC 교대근무 직원 추가', TC: '+ TC 상일근 직원 추가', dispatch: '+ 파견사원 추가' };
+    const ADD_LABEL = { NC: '+ NC 교대근무 직원 추가', TC: '+ TC 상일근 직원 추가', dispatch: '+ 파견사원 직원 추가' };
     const GROUP_HINT = { NC: '자동대근 자리 4명', TC: '평일 일 · 휴일 O', dispatch: 'PDF 제외' };
     const dot = value => value ? value.replace(/-/g, '.') : '';
     function nextChangeTag(row){
@@ -4637,8 +4639,6 @@
       const body = document.getElementById(tableBodyId);
       const panel = document.getElementById('staffPanel');
       if (!body) return;
-      // 파견사원은 한 명만(일근 이름). 이미 있으면 추가 줄을 숨긴다.
-      const hasDispatch = draft.some(employee => typeOf(employee) === 'dispatch');
       const auto = autoSubstituteIds();
       const readOnly = viewDate < fmt(stripTime(new Date()));
       if (!draft.some(row => row.id === selectedId)) selectedId = draft[0]?.id || null;
@@ -4651,8 +4651,6 @@
       let html = '';
       WORK_TYPES.forEach(type => {
         const rows = draft.map((row, index) => ({ row, index })).filter(item => typeOf(item.row) === type);
-        const canAdd = type !== 'dispatch' || !hasDispatch;
-        if (!rows.length && !canAdd) return;
         html += `<div class="sl-head">${escapeAttribute(WORK_TYPE_LABEL[type])} <span>${escapeAttribute(GROUP_HINT[type])}</span></div>`;
         rows.forEach(({ row, index }) => {
           // ▲▼는 같은 근무 형태 안에서만 움직인다(형태가 다르면 근무 형태를 바꾼다).
@@ -4673,7 +4671,7 @@
           </div>`;
         });
         // 묶음 맨 아래에 그 근무 형태로 바로 추가하는 줄
-        if (canAdd) html += `<button class="sl-add" type="button" data-add-type="${type}"${type === 'NC' ? ' id="addEmployeeRowBtn"' : type === 'dispatch' ? ' id="addDayWorkerRowBtn"' : ''}>${escapeAttribute(ADD_LABEL[type])}</button>`;
+        html += `<button class="sl-add" type="button" data-add-type="${type}"${type === 'NC' ? ' id="addEmployeeRowBtn"' : type === 'dispatch' ? ' id="addDayWorkerRowBtn"' : ''}>${escapeAttribute(ADD_LABEL[type])}</button>`;
       });
       body.innerHTML = html;
 
@@ -4873,8 +4871,8 @@
       if (input) input.focus();
     }
 
-    // 파견사원 추가: 이름은 설정의 일근 이름(지금은 이주형).
-    function addDayWorkerRow(){ addRow('dispatch', dayWorkerName()); }
+    // 파견사원 추가(2026-12-30): 다른 직원처럼 이름을 직접 넣는다. 여러 명도 둘 수 있다(엑셀 일근 줄은 5명까지).
+    function addDayWorkerRow(){ addRow('dispatch'); }
 
     function apply(){
       draft = groupByWorkType(fillWorkTypes(draft));
@@ -4908,10 +4906,12 @@
       const cleanById = new Map(clean.map(e => [e.id, e]));
       const combined = EMPLOYEES.filter(e => !visibleIds.has(e.id) || nextIds.has(e.id)).map(e => cleanById.get(e.id) || e)
         .concat(clean.filter(e => !original.has(e.id)), ended);
-      if (combined.some((e, i) => combined.slice(i + 1).some(other => (other.name.trim() === e.name.trim() || (isDispatchedDayWorker(e) && isDispatchedDayWorker(other)))
+      if (combined.some((e, i) => combined.slice(i + 1).some(other => other.name.trim() === e.name.trim()
         && (e.startDate || '2026-01-01') <= (other.endDate || '9999-12-31') && (other.startDate || '2026-01-01') <= (e.endDate || '9999-12-31')))) {
-        alert('같은 이름 또는 파견사원으로 재직 기간이 겹치는 직원이 있습니다.'); return false;
+        alert('같은 이름으로 재직 기간이 겹치는 직원이 있습니다.'); return false;
       }
+      const dispatchCount = clean.filter(e => typeOf(e) === 'dispatch').length;
+      if (dispatchCount > 5) { alert('파견사원은 5명까지 등록할 수 있습니다(엑셀 양식의 일근 줄 수).'); return false; }
       const datesChanged = clean.filter(e => original.has(e.id) && (e.startDate !== original.get(e.id).startDate || (e.endDate || '') !== (original.get(e.id).endDate || '')));
       const affected = [...removed, ...datesChanged];
       if (affected.some(e => staffEventsFor(e.id).some(event => event.from >= today))) { alert('예정된 인계가 있는 직원의 날짜·삭제는 인계 수정/취소에서 처리해 주세요.'); return false; }
