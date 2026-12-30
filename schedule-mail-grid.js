@@ -28,15 +28,28 @@ const calculation = new vm.Script(core + `
     return { rows, days, holidays: days.map(day => day.holiday) };
   }
 `, { filename: 'schedule-core.js' });
+// 휴일 API 목록(holidays.js 가 받아서 넣는다). 화면의 stateHolidayMap 과 같은 역할이다.
+let holidayMap = {};
+function setHolidayMap(map) { holidayMap = { ...(map || {}) }; }
 function createSchedule(state, today, tcHolidayPolicyFrom = today) {
   const normalized = { ...state, requests: state.requests || [], protects: state.protects || [], scheduleRanges: state.scheduleRanges || [],
     scheduleOverrides: state.scheduleOverrides || {}, scheduleSnapshots: state.scheduleSnapshots || {} };
   const context = vm.createContext({ STATE: normalized, EMPLOYEES: normalized.employees || [], today,
-    tcHolidayPolicyFrom, stateHolidayMap: {} });
+    tcHolidayPolicyFrom, stateHolidayMap: { ...holidayMap } });
   calculation.runInContext(context);
   return {
     monthRows: (year, monthIndex) => context.monthRows(year, monthIndex),
-    shift: (id, ymd) => context.shiftOn(id, ymd)
+    shift: (id, ymd) => context.shiftOn(id, ymd),
+    // 신청 기준일 { date: 'YYYY-MM-DD', at: ms } — 화면 lockMomentFor 와 같은 규칙(schedule-core.js).
+    deadline: (year, monthIndex) => ({ ...context.applicationDeadline(year, monthIndex, Number(normalized.settings?.lockDay) || 25) }),
+    // 엑셀 양식 데이터 — 화면 [엑셀] 버튼과 같은 값(schedule-core.js excelPayload).
+    excelPayload: (year, monthIndex, options) => JSON.parse(JSON.stringify(context.excelPayload(year, monthIndex, options).payload))
   };
 }
-module.exports = { createSchedule };
+// 근무표 달(year, monthIndex)의 신청 기준일. 기본 휴일표 + 휴일 API 목록(holidays.js)으로 계산해 화면과 같다.
+// 서버가 API 를 아직 못 받았으면 화면 기준일이 더 이를 수는 있어도 늦지는 않다(서버 검증이 화면보다 엄격해지지 않는다).
+function applicationDeadline(state, year, monthIndex) {
+  const today = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10);
+  return createSchedule(state || {}, today).deadline(year, monthIndex);
+}
+module.exports = { createSchedule, applicationDeadline, setHolidayMap };

@@ -113,4 +113,13 @@ async function notifyApprovers(approval, approvers) {
   return results;
 }
 
-module.exports = { notifyApprovers, getBaseUrl, sendMail, isMailConfigured, verifyMail };
+// 시스템 관리자 메일 주소(.env 의 ADMIN_EMAIL, 쉼표로 여러 명). 관리자는 신청 기준일 담당자 검토 메일과
+// 일일 요약(담당자용 내용)을 받는다(2026-12-30 사용자 결정). 형식이 틀린 주소는 버린다.
+const ADMIN_EMAIL_RE = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
+function adminEmails() {
+  const seen = new Set();
+  return String(process.env.ADMIN_EMAIL || '').split(/[,;]/).map(v => v.trim())
+    .filter(v => ADMIN_EMAIL_RE.test(v) && !seen.has(v.toLowerCase()) && seen.add(v.toLowerCase()));
+}
+
+module.exports = { notifyApprovers, getBaseUrl, sendMail, isMailConfigured, verifyMail, adminEmails };

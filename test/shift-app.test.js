@@ -47,7 +47,7 @@ test('교대 앱을 /down/ 에서 띄운다', { timeout: 30000 }, async t => {
     assert.equal(path.dirname(resolved), path.resolve(os.tmpdir()));
     fs.rmSync(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
-  for (const file of ['server.js', 'excel-export.js', 'my-schedule-mail.js', 'monthly-schedule-mail.js', 'schedule-mail-grid.js', 'schedule-core.js', 'db.js', 'security.js', 'activityLog.js', 'employeeNames.js', 'backup.js', 'notifier.js', 'digest.js', 'index.html', 'sbs-logo.png']) {
+  for (const file of ['server.js', 'excel-export.js', 'my-schedule-mail.js', 'monthly-schedule-mail.js', 'schedule-mail-grid.js', 'schedule-core.js', 'holidays.js', 'db.js', 'security.js', 'activityLog.js', 'employeeNames.js', 'backup.js', 'notifier.js', 'digest.js', 'index.html', 'sbs-logo.png']) {
     fs.copyFileSync(path.join(projectRoot, file), path.join(fixture, file));
   }
   fs.cpSync(path.join(projectRoot, 'shift'), path.join(fixture, 'shift'), { recursive: true });
@@ -56,7 +56,7 @@ test('교대 앱을 /down/ 에서 띄운다', { timeout: 30000 }, async t => {
   const port = await unusedPort();
   child = spawn(process.execPath, [path.join(fixture, 'server.js')], {
     cwd: fixture,
-    env: { ...process.env, PORT: String(port), NODE_PATH: path.join(projectRoot, 'node_modules'), SMTP_HOST: '', ADMIN_PASSWORD: 'test-admin-password-only' },
+    env: { ...process.env, HOLIDAY_SYNC: 'false', PORT: String(port), NODE_PATH: path.join(projectRoot, 'node_modules'), SMTP_HOST: '', ADMIN_PASSWORD: 'test-admin-password-only' },
     windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']
   });
   childExit = once(child, 'exit');

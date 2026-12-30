@@ -2,6 +2,7 @@ const { randomBytes, scryptSync, timingSafeEqual } = require('node:crypto');
 const { isDeepStrictEqual: equal } = require('node:util');
 const activityLog = require('./activityLog');
 const { employeeName } = require('./employeeNames');
+const { applicationDeadline } = require('./schedule-mail-grid');
 
 // 근무표 날짜는 한국 시간 기준이다(서버 PC 시간대와 무관하게).
 function kstToday() { return new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10); }
@@ -148,10 +149,11 @@ function validateStaffHistory(old, next) {
   }
 }
 // 휴가가 담당자 승인 없이 바로 확정될 수 있는지 본다(2026-12-21). 안 되면 이유를, 되면 ''를 돌려준다.
-//  · 휴가 날짜가 속한 달의 전달 마감일(settings.lockDay, 기본 25일) 0시 전에 낸 신청
+//  · 휴가 날짜가 속한 달의 신청 기준일 전에 낸 신청 — 전달 settings.lockDay(기본 25일) 12:00,
+//    그날이 토·일·공휴일·회사 휴일이면 전 근무일 12:00 (schedule-core.js applicationDeadline)
 //  · 또는 상일근(TC)·파견사원 본인 휴가 — 대근이 없으므로 마감과 상관없다.
 // index.html 의 leaveAutoConfirmed 와 같은 규칙이다.
-const LEAVE_DEADLINE_GRACE_MS = 5 * 60 * 1000; // 자정 직전 신청의 저장 지연·PC 시계 오차 허용
+const LEAVE_DEADLINE_GRACE_MS = 5 * 60 * 1000; // 기준 시각 직전 신청의 저장 지연·PC 시계 오차 허용
 function dayWorkerOn(emp, date) {
   if (emp?.workType === 'dispatch') return true;
   const change = (Array.isArray(emp?.workTypeChanges) ? emp.workTypeChanges : [])
@@ -172,7 +174,7 @@ function leaveAutoConfirmError(state, req) {
     || req.chain.some(c => ![req.startDate, nextDay].includes(c?.date) || !employees.some(e => e.id === c.empId))) return '휴가·대근 배정을 확인해주세요.';
   if (isDayWorkerLeave(state, req)) return '';
   const [year, month] = req.startDate.split('-').map(Number);
-  const deadline = Date.UTC(year, month - 2, Number(state.settings.lockDay) || 25) - 9 * 60 * 60 * 1000; // 한국 시간 0시
+  const deadline = applicationDeadline(state, year, month - 1).at;
   return Date.now() < deadline + LEAVE_DEADLINE_GRACE_MS ? '' : '신청 마감이 지나 담당자 승인이 필요합니다. 새로고침 후 다시 신청해주세요.';
 }
 function validateSave(previous, incoming, admin, employeeId = null, scheduleEditor = false) {

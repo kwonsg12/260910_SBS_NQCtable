@@ -29,7 +29,7 @@ function seed() {
 }
 async function fixture(t, initial = seed(), adminPassword = password, extraEnv = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'nqc-security-'));
-  for (const file of ['server.js', 'excel-export.js', 'my-schedule-mail.js', 'monthly-schedule-mail.js', 'schedule-mail-grid.js', 'schedule-core.js', 'db.js', 'security.js', 'activityLog.js', 'employeeNames.js', 'backup.js', 'notifier.js', 'digest.js', 'index.html', 'sbs-logo.png']) copyFileSync(path.join(root, file), path.join(dir, file));
+  for (const file of ['server.js', 'excel-export.js', 'my-schedule-mail.js', 'monthly-schedule-mail.js', 'schedule-mail-grid.js', 'schedule-core.js', 'holidays.js', 'db.js', 'security.js', 'activityLog.js', 'employeeNames.js', 'backup.js', 'notifier.js', 'digest.js', 'index.html', 'sbs-logo.png']) copyFileSync(path.join(root, file), path.join(dir, file));
   if (initial) {
     const db = new DatabaseSync(path.join(dir, 'geunmupyo.db'));
     db.exec('CREATE TABLE kv_store (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)');
@@ -42,7 +42,7 @@ async function fixture(t, initial = seed(), adminPassword = password, extraEnv =
   await new Promise(resolve => socket.close(resolve));
   const child = spawn(process.execPath, ['server.js'], {
     cwd: dir, windowsHide: true,
-    env: { ...process.env, PORT: String(port), ADMIN_PASSWORD: adminPassword, SMTP_HOST: '', SMTP_USER: '', SMTP_PASS: '', NODE_PATH: path.join(root, 'node_modules'), ...extraEnv },
+    env: { ...process.env, HOLIDAY_SYNC: 'false', PORT: String(port), ADMIN_PASSWORD: adminPassword, SMTP_HOST: '', SMTP_USER: '', SMTP_PASS: '', NODE_PATH: path.join(root, 'node_modules'), ...extraEnv },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let output = '';

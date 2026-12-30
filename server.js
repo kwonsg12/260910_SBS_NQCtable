@@ -19,7 +19,8 @@ const { startDigestScheduler } = require('./digest');
 const { createMonthlyMailer } = require('./monthly-schedule-mail');
 const { createWorkbook } = require('./excel-export');
 const { createMyScheduleMailer } = require('./my-schedule-mail');
-const { saveMonthlyBackup, startBackupScheduler } = require('./backup');
+const { saveMonthlyBackup, startBackupScheduler, createLatestBackup } = require('./backup');
+const { createHolidaySync } = require('./holidays');
 
 const app = express();
 // A local HTTPS reverse proxy may forward the original protocol.
@@ -30,6 +31,15 @@ const tcHolidayPolicyFrom = getTcHolidayPolicyFrom();
 const security = createSecurity({ db, getState, setState, onMonthlyApproved: version => saveMonthlyBackup(version) });
 const mailMySchedule = createMyScheduleMailer({ getState, security });
 const monthlyMailer = createMonthlyMailer({ db, getState, policy: tcHolidayPolicyFrom });
+// 서버도 화면과 같은 휴일 API(대체공휴일·선거일 포함)를 받아 근무 계산·신청 기준일에 쓴다(holidays.js).
+const holidaySync = createHolidaySync({ db, getState });
+// 근무표가 바뀔 때마다 이번 달·다음 달 엑셀을 서버 PC 에 덮어쓴다(backup.js, BACKUP_DIR/latest).
+const latestBackup = createLatestBackup({ getState, policy: tcHolidayPolicyFrom });
+// 저장·승인 결정·본인 취소 뒤에 메일과 수시 엑셀 백업을 깨운다.
+function afterChange() {
+  monthlyMailer.wake();
+  latestBackup.wake();
+}
 // 화면 안의 <script> 만 실행을 허락한다(CSP 해시). 근무표와 교대 앱(shift/) 두 화면이다.
 // shift/ 가 없는 복사본(테스트 등)에서도 서버는 떠야 하므로 없으면 건너뛴다.
 function inlineScriptHashes(file) {
@@ -96,11 +106,11 @@ app.post('/api/auth/approver', (req, res) => res.json(security.approverLogin(req
 app.post('/api/auth/touch', (req, res) => res.json(security.touch(req)));
 app.post('/api/approvals/decision', (req, res) => {
   res.json(security.decide(req));
-  monthlyMailer.wake();
+  afterChange();
 });
 app.post('/api/requests/cancel', (req, res) => {
   res.json(security.cancelOwn(req));
-  monthlyMailer.wake();
+  afterChange();
 });
 
 // 편집 잠금: 관리자/직원 중 한 명만 동시에 편집하게 막는다. 상태 조회는 로그인 없이도
@@ -139,9 +149,14 @@ app.get('/api/state', (req, res) => {
 });
 
 // 검증·PIN 보호·버전 충돌 처리는 security.save가 전담한다.
+// 서버가 받아 둔 휴일 목록. 인터넷이 막힌 사내 PC 의 화면도 서버와 같은 휴일을 쓰게 한다.
+app.get('/api/holidays', (req, res) => {
+  res.json(holidaySync.get());
+});
+
 app.post('/api/state', (req, res) => {
   res.json(security.save(req));
-  monthlyMailer.wake();
+  afterChange();
 });
 
 // 승인 요청이 생기면 브라우저가 이 엔드포인트를 호출한다. 실제 메일 발송은
@@ -180,4 +195,7 @@ app.listen(PORT, '0.0.0.0', () => {
   startDigestScheduler();
   monthlyMailer.start();
   startBackupScheduler({ backupTo });
+  latestBackup.start();
+  // 휴일 목록이 새로 들어오면 메일 시점·수시 엑셀을 새 휴일로 다시 계산한다.
+  holidaySync.start(afterChange);
 });

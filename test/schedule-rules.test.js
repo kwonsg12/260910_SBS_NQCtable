@@ -15,7 +15,8 @@ function source(name) {
 const functions = ['fmt', 'addDays', 'empName', 'isEmployeeActiveOnDate',
   'isActiveProtection', 'isProtectionApplicable', 'isProtectedOn', 'findByBaseShift', 'substituteNote', 'buildChain',
   'protectCountInMonth', 'requestHorizonError', 'protectionRequestError', 'confirmChain', 'submitProtect',
-  'lockMomentFor', 'isLocked', 'isDayWorkerOn', 'isDayWorkerLeave', 'leaveAutoConfirmed'];
+  'lockMomentFor', 'lockMomentLabel', 'isLocked', 'isDayWorkerOn', 'isDayWorkerLeave', 'leaveAutoConfirmed',
+  'getHolidayInfo', 'isWeekendOrHoliday', 'applicationDeadline'];
 const d0 = '2099-01-31', d1 = '2099-02-01';
 const date = value => new Date(value + 'T00:00:00');
 function setup() {
@@ -29,6 +30,8 @@ function setup() {
     getToday: () => date('2099-01-01'),
     isRoutineWorker: employee => employee.routine !== false,
     workTypeOf: () => 'NC', workTypeAt: employee => employee.workType || 'NC', BASE_LOCK_DAY: 25, escapeAttribute: String,
+    WEEKDAY_KO: ['일', '월', '화', '수', '목', '금', '토'], DEADLINE_HOUR_KST: 12, stateHolidayMap: {},
+    COMPANY_HOLIDAYS: {}, LUNAR_HOLIDAYS: {}, FIXED_PUBLIC_HOLIDAYS: { '12-25': '기독탄신일' }, FIXED_PUBLIC_HOLIDAYS_SINCE: {},
     effectiveShift: (id, day) => shifts[id]?.[day.getMonth() === 0 ? 0 : 1],
     $: selector => fields[selector],
     uid: () => 'request' + saves,
@@ -198,7 +201,8 @@ test('a changed preview is not silently confirmed and successful confirmation is
   assert.equal(f.saves(), 1);
 });
 
-// d0 = 2099-01-31 이므로 1월 휴가의 마감은 2098-12-25 00:00 이다.
+// d0 = 2099-01-31 이므로 1월 휴가의 신청 기준일은 전달 25일 12:00 인데, 2098-12-25 는 성탄절이라
+// 전 근무일인 2098-12-24(수) 12:00 이다. (테스트 PC 는 한국 시간이다.)
 function submitLeave(now, prepare = () => {}, type = 'set') {
   const f = setup(); prepare(f);
   f.c.getApprovers = () => [{ id: 'x', name: '담당' }];
@@ -209,15 +213,17 @@ function submitLeave(now, prepare = () => {}, type = 'set') {
   f.c.confirmChain();
   return { request: f.c.STATE.requests[0], approvals: f.c.approvals };
 }
-test('전달 마감일(25일 0시) 전에 낸 휴가는 승인 없이 확정되고, 그 뒤에는 승인 대기로 들어간다', () => {
-  const early = submitLeave('2098-12-24T23:59:59');
+test('신청 기준일(전달 25일 12:00, 휴일이면 전 근무일 12:00) 전에 낸 휴가는 승인 없이 확정되고, 그 뒤에는 승인 대기로 들어간다', () => {
+  const early = submitLeave('2098-12-24T11:59:59');
   assert.equal(early.request.status, 'confirmed');
   assert.equal(early.approvals.length, 0);
-  const late = submitLeave('2098-12-25T00:00:00');
+  const late = submitLeave('2098-12-24T12:00:00');
   assert.equal(late.request.status, 'pending');
   assert.equal(late.approvals.length, 1);
-  // 설정의 기본 잠금일을 따른다.
-  assert.equal(submitLeave('2098-12-21T00:00:00', f => { f.c.STATE.settings.lockDay = 20; }).request.status, 'pending');
+  // 설정의 기본 잠금일을 따른다. 2098-12-20 은 토요일이라 금요일(19일) 12:00 이 기준일이다.
+  const lockDay20 = f => { f.c.STATE.settings.lockDay = 20; };
+  assert.equal(submitLeave('2098-12-19T11:59:00', lockDay20).request.status, 'confirmed');
+  assert.equal(submitLeave('2098-12-19T12:00:00', lockDay20).request.status, 'pending');
 });
 test('상일근(TC)·파견사원 휴가는 마감 뒤에도 승인 없이 확정된다', () => {
   for (const workType of ['TC', 'dispatch']) {

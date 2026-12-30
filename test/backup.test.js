@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const JSZip = require('jszip');
-const { runDailyBackup, saveMonthlyBackup, kst } = require('../backup');
+const { runDailyBackup, saveMonthlyBackup, saveLatestBackup, kst } = require('../backup');
 
 function tempDir(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -61,4 +61,31 @@ test('월 확정본: 엑셀 데이터가 없는 예전 요청은 JSON 만 남긴
   const dir = tempDir(t, 'nqc-monthly-');
   const files = await saveMonthlyBackup({ monthKey: '2026-10', number: 1, at: '2026-10-25T00:00:00Z', snapshot: { employees: [] } }, { dir });
   assert.deepEqual(files.map(f => path.extname(f)), ['.json']);
+});
+
+test('수시 엑셀: 이번 달·다음 달을 latest/ 에 덮어쓰고, 근무가 그대로면 다시 쓰지 않는다', async t => {
+  const dir = tempDir(t, 'nqc-latest-');
+  const state = {
+    employees: ['최도인', '양명국', '김경율', '박지훈'].map((name, phase) => ({ id: 'e' + phase, name, phase, workType: 'NC', startDate: '2026-01-01' })),
+    requests: [], protects: [], scheduleOverrides: {}, scheduleSnapshots: {}, scheduleRanges: [], rotationAnchors: [],
+    settings: { approvalLines: [{ title: '담당', name: '홍길동' }, { title: '팀장', name: '' }] }
+  };
+  const now = new Date('2026-12-31T16:00:00Z'); // 한국 시간 2027-01-01 01:00 → 1월·2월
+  const written = new Map();
+  const files = await saveLatestBackup(state, { dir, now, written });
+  assert.deepEqual(files.map(f => path.basename(f)), ['2027-01_근무표.xlsx', '2027-02_근무표.xlsx']);
+  const zip = await JSZip.loadAsync(fs.readFileSync(files[0]));
+  const strings = await zip.file('xl/sharedStrings.xml').async('string');
+  assert.match(strings, /최도인/);
+  assert.match(strings, /홍길동/);
+  assert.deepEqual(await saveLatestBackup(state, { dir, now, written }), [], '바뀐 게 없으면 다시 쓰지 않는다');
+  // 확정 여부와 상관없이 근무가 바뀌면 그 달 파일만 덮어쓴다.
+  state.scheduleOverrides['2027-02-03::e0'] = { shift: '교육', at: '2027-01-01T00:00:00Z' };
+  const again = await saveLatestBackup(state, { dir, now, written });
+  assert.deepEqual(again.map(f => path.basename(f)), ['2027-02_근무표.xlsx']);
+  assert.match(await (await JSZip.loadAsync(fs.readFileSync(again[0]))).file('xl/sharedStrings.xml').async('string'), /교육/);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'latest')).sort(), ['2027-01_근무표.xlsx', '2027-02_근무표.xlsx'], '임시 파일이 남지 않는다');
+  // 파일을 지우면 다음 번에 다시 만든다.
+  fs.rmSync(files[0]);
+  assert.deepEqual((await saveLatestBackup(state, { dir, now, written })).map(f => path.basename(f)), ['2027-01_근무표.xlsx']);
 });

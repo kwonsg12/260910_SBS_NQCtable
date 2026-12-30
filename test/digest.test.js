@@ -8,7 +8,7 @@ const root = path.join(__dirname, '..');
 
 function loadDigest() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'digest-'));
-  for (const file of ['db.js', 'security.js', 'notifier.js', 'digest.js', 'employeeNames.js']) fs.copyFileSync(path.join(root, file), path.join(dir, file));
+  for (const file of ['db.js', 'security.js', 'notifier.js', 'digest.js', 'employeeNames.js', 'schedule-mail-grid.js', 'schedule-core.js']) fs.copyFileSync(path.join(root, file), path.join(dir, file));
   const { db } = require(path.join(dir, 'db.js'));
   const digest = require(path.join(dir, 'digest.js'));
   return { digest, cleanup: () => { db.close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } };
@@ -58,7 +58,7 @@ function fixtureState() {
   };
 }
 
-const opts = { sinceFor: () => since, until, today: '2026-09-21', baseUrl: 'http://10.0.0.1:8000' };
+const opts = { sinceFor: () => since, until, today: '2026-09-21', baseUrl: 'http://10.0.0.1:8000', admins: [] };
 
 test('일일 요약은 근무자·담당자별로 바뀐 내용만 골라 만든다', () => {
   const { digest, cleanup } = loadDigest();
@@ -69,14 +69,14 @@ test('일일 요약은 근무자·담당자별로 바뀐 내용만 골라 만든
 
     const yang = byEmail['yang@sbs.test'].text;
     assert.match(yang, /9월 24일\(목\) 대근 투입\(야\) — 최도인님 휴가 대근 \[승인 대기 중 \(예정 배정\)\]/);
-    assert.match(yang, /대근이 어려우시면 2026년 8월 25일 00시 전까지/);
+    assert.match(yang, /대근이 어려우시면 2026년 8월 25일\(화\) 12:00 전까지/);
     assert.match(yang, /휴가 9월 28일\(월\) \(일근\) \[반려 \(사유: 인원 부족\)\]/);
     assert.match(yang, /비번 보장 9월 26일\(토\) \[반려 \(사유: 사전 신청 기한 경과\)\]/);
 
     const choi = byEmail['choi@sbs.test'].text;
     assert.match(choi, /9월 28일\(월\) 대일\(일근 대근\) — 양명국님 휴가 대근 \[배정 해제\]/);
     assert.doesNotMatch(choi, /9월 30일/, '신청과 동시에 취소된 건은 대근자에게 알리지 않는다');
-    assert.doesNotMatch(choi, /25일 00시/, '해제된 배정만 있으면 사유 등록 안내를 붙이지 않는다');
+    assert.doesNotMatch(choi, /사유를 등록/, '해제된 배정만 있으면 사유 등록 안내를 붙이지 않는다');
     assert.match(choi, /휴가 9월 24일\(목\) \(야\+조\) \[승인 대기\] — 대근: 9월 24일\(목\) 양명국\(대근 투입\(야\)\)/);
     assert.match(choi, /비번 보장 9월 27일\(일\) \[확정\]/);
 
@@ -133,5 +133,22 @@ test('같은 메일 주소가 근무자와 담당자에 모두 있으면 한 통
     assert.match(list[0].text, /내 신청 처리 결과/);
     assert.match(list[0].text, /근무자 휴가·비번 보장 처리 현황/);
     assert.doesNotMatch(list[0].text, /최도인 휴가/, '본인 신청은 담당자 구역에 중복으로 넣지 않는다');
+  } finally { cleanup(); }
+});
+
+test('시스템 관리자(ADMIN_EMAIL)는 담당자와 같은 처리 현황을 받고, 승인 대기는 전체 건수를 본다', () => {
+  const { digest, cleanup } = loadDigest();
+  try {
+    const state = fixtureState();
+    state.approvals.push({ id: 'a9', type: 'leave', refId: 'x', status: 'pending', approverIds: ['someone-else'], requestedAt: inside });
+    const list = digest.buildDigests(state, { ...opts, admins: ['boss@sbs.test'] });
+    const boss = list.find(d => d.email === 'boss@sbs.test');
+    assert.ok(boss, '관리자에게도 요약이 간다');
+    assert.match(boss.text, /시스템 관리자님/);
+    assert.match(boss.text, /최도인 휴가 9월 24일\(목\) \(야\+조\) \[승인 대기\]/);
+    assert.match(boss.text, /대근 불가 사유 접수/);
+    assert.match(boss.text, /현재 승인 대기 2건/);
+    assert.match(list.find(d => d.email === 'lead@sbs.test').text, /현재 승인 대기 1건/);
+    assert.equal(digest.buildDigests(fixtureState(), { ...opts, admins: [] }).some(d => d.email === 'boss@sbs.test'), false);
   } finally { cleanup(); }
 });

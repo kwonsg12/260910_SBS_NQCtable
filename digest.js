@@ -2,7 +2,7 @@
 //
 // 하루 한 번(DIGEST_TIME, 한국 시간) 지난 요약 이후 바뀐 내용을 사람별로 모아 메일로 보낸다.
 //  - 근무자: 내게 배정된 대근, 내 휴가·비번 보장 신청의 처리 결과(반려 사유 포함)
-//  - 담당자(관리자): 근무자들의 휴가·비번 보장 최종 상태, 대근 불가 사유 접수
+//  - 담당자·시스템 관리자(.env ADMIN_EMAIL): 근무자들의 휴가·비번 보장 최종 상태, 대근 불가 사유 접수
 // 바뀐 내용이 없는 사람에게는 보내지 않는다.
 //
 // 사람마다 "마지막으로 발송한 시각"(digest_cursor)을 따로 기록하므로, 발송에 실패한 사람은
@@ -11,8 +11,9 @@
 // 수동 실행: node digest.js [--dry-run] [--check]
 
 const { db, getState } = require('./db');
-const { sendMail, isMailConfigured, verifyMail, getBaseUrl } = require('./notifier');
+const { sendMail, isMailConfigured, verifyMail, getBaseUrl, adminEmails } = require('./notifier');
 const { employeeName } = require('./employeeNames');
+const { applicationDeadline } = require('./schedule-mail-grid');
 
 const TZ = 'Asia/Seoul';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -40,13 +41,14 @@ function dayLabel(ymd) {
   return `${+m[2]}월 ${+m[3]}일(${WEEKDAYS[new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay()]})`;
 }
 
-// 대근 배정된 날짜가 속한 달의 근무표는 그 전달 lockDay일에 잠긴다(index.html의 lockMomentFor와 동일한 규칙).
-// "해당 월 25일"처럼 모호하게 말하지 않고, 실제 몇월 며칠인지 바로 알 수 있게 계산해서 보여준다.
-function lockDeadlineLabel(ymd, lockDay) {
+// 대근 배정된 날짜가 속한 달의 신청 기준일(index.html의 lockMomentFor와 같은 규칙: 전달 25일 12:00,
+// 휴일이면 전 근무일 12:00). "해당 월 25일"처럼 모호하게 말하지 않고 실제 날짜·요일을 계산해서 보여준다.
+function lockDeadlineLabel(state, ymd) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd));
   if (!m) return null;
-  const prev = new Date(Date.UTC(+m[1], +m[2] - 1 - 1, 1));
-  return `${prev.getUTCFullYear()}년 ${prev.getUTCMonth() + 1}월 ${lockDay}일`;
+  const { date } = applicationDeadline(state, +m[1], +m[2] - 1);
+  const [y, mo, d] = date.split('-').map(Number);
+  return `${y}년 ${mo}월 ${d}일(${WEEKDAYS[new Date(Date.UTC(y, mo - 1, d)).getUTCDay()]}) 12:00`;
 }
 
 function escapeHtml(value) {
@@ -63,7 +65,7 @@ function within(iso, since, until) {
 }
 
 // state: 저장된 근무표 상태, sinceFor(email): 그 사람의 이전 발송 시각(ms), until: 이번 요약의 기준 시각(ms)
-function buildDigests(state, { sinceFor, until, today, baseUrl }) {
+function buildDigests(state, { sinceFor, until, today, baseUrl, admins = adminEmails() }) {
   const employees = Array.isArray(state.employees) ? state.employees : [];
   const approvers = Array.isArray(state.approvers) ? state.approvers : [];
   const requests = Array.isArray(state.requests) ? state.requests : [];
@@ -71,7 +73,6 @@ function buildDigests(state, { sinceFor, until, today, baseUrl }) {
   const approvals = Array.isArray(state.approvals) ? state.approvals : [];
   const excuses = Array.isArray(state.excuses) ? state.excuses : [];
   const station = state.settings?.stationName || '통합관제실';
-  const lockDay = state.settings?.lockDay || 25;
 
   const empName = id => employeeName(state, id);
   const decisionOf = (type, refId) => approvals.find(a => a.type === type && a.refId === refId);
@@ -105,7 +106,7 @@ function buildDigests(state, { sinceFor, until, today, baseUrl }) {
   const people = new Map();
   const person = (email, name) => {
     const key = email.trim().toLowerCase();
-    if (!people.has(key)) people.set(key, { email: email.trim(), name, empIds: new Set(), approverIds: new Set() });
+    if (!people.has(key)) people.set(key, { email: email.trim(), name, empIds: new Set(), approverIds: new Set(), admin: false });
     return people.get(key);
   };
   for (const e of employees) {
@@ -114,6 +115,8 @@ function buildDigests(state, { sinceFor, until, today, baseUrl }) {
   for (const a of approvers) {
     if (validEmail(a.email)) person(a.email, a.name).approverIds.add(a.id);
   }
+  // 시스템 관리자는 담당자와 같은 내용(근무자 처리 현황·대근 불가 사유)을 받는다. 승인 대기는 전체 건수.
+  for (const email of admins) person(email, '시스템 관리자').admin = true;
 
   const digests = [];
   for (const p of people.values()) {
@@ -136,14 +139,14 @@ function buildDigests(state, { sinceFor, until, today, baseUrl }) {
             const status = chainStatus(r);
             assigned.push(`${dayLabel(c.date)} ${c.label} — ${empName(r.empId)}님 휴가 대근 [${status}]`);
             if (status !== '배정 해제') {
-              const deadline = lockDeadlineLabel(c.date, lockDay);
+              const deadline = lockDeadlineLabel(state, c.date);
               if (deadline) activeDeadlines.add(deadline);
             }
           }
         }
       }
       add('내게 배정된 대근', assigned,
-        activeDeadlines.size ? `대근이 어려우시면 ${[...activeDeadlines].join(', ')} 00시 전까지 근무표 시스템에 사유를 등록해주세요.` : '');
+        activeDeadlines.size ? `대근이 어려우시면 ${[...activeDeadlines].join(', ')} 전까지 근무표 시스템에 사유를 등록해주세요.` : '');
 
       const mine = [];
       for (const r of leaves.filter(r => p.empIds.has(r.empId))) {
@@ -156,7 +159,7 @@ function buildDigests(state, { sinceFor, until, today, baseUrl }) {
       add('내 신청 처리 결과', mine);
     }
 
-    if (p.approverIds.size) {
+    if (p.approverIds.size || p.admin) {
       const staff = [];
       for (const r of leaves.filter(r => !p.empIds.has(r.empId))) {
         const subs = substitutes(r);
@@ -175,9 +178,11 @@ function buildDigests(state, { sinceFor, until, today, baseUrl }) {
     const itemCount = sections.reduce((sum, s) => sum + s.rows.length, 0);
     if (!itemCount) { digests.push({ email: p.email, name: p.name, itemCount: 0 }); continue; }
 
-    const pending = p.approverIds.size
-      ? approvals.filter(a => a.status === 'pending' && Array.isArray(a.approverIds) && a.approverIds.some(id => p.approverIds.has(id))).length
-      : 0;
+    const pending = p.admin
+      ? approvals.filter(a => a.status === 'pending').length
+      : p.approverIds.size
+        ? approvals.filter(a => a.status === 'pending' && Array.isArray(a.approverIds) && a.approverIds.some(id => p.approverIds.has(id))).length
+        : 0;
     const window = `${stamp(since)} ~ ${stamp(until)}`;
     const footer = `${pending ? `현재 승인 대기 ${pending}건이 있습니다.\n` : ''}근무표 확인: ${baseUrl}`;
 

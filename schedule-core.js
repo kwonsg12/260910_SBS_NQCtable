@@ -14,23 +14,33 @@
     '01-01':'신정', '03-01':'삼일절', '05-05':'어린이날', '06-06':'현충일',
     '08-15':'광복절', '10-03':'개천절', '10-09':'한글날', '12-25':'기독탄신일'
   };
-
-  const COMPANY_HOLIDAYS = {
-    '2026-09-03':'방송의 날',
-    '2026-11-14':'창사기념일',
-    '2027-09-03':'방송의 날',
-    '2027-11-14':'창사기념일'
+  // 2026년부터 공휴일로 쉬는 날(2026-12-30 사용자 결정: 노동절·제헌절도 휴일). 그 전 해에는 적용하지 않는다.
+  const FIXED_PUBLIC_HOLIDAYS_SINCE = {
+    '05-01': { name: '노동절', from: 2026 }, '07-17': { name: '제헌절', from: 2026 }
   };
 
+  // 회사 휴일: 해마다 같은 날(2026-12-30 사용자 결정). 휴일 API 에는 없으므로 여기서만 정한다. 키는 'MM-DD'.
+  const COMPANY_HOLIDAYS = {
+    '09-03':'방송의 날',
+    '11-14':'창사기념일'
+  };
+
+  // 날짜가 해마다 바뀌는 휴일: 설·추석·부처님오신날, 대체공휴일, 선거일·임시공휴일.
+  // 휴일 API(date.nager.at)의 2025~2028년 값과 같다(2026-12-30 갱신 — 예전 표는 음력 날짜가 틀려 있었다).
+  // 서버·화면 모두 휴일 API 를 받아 더하므로(holidays.js), 이 표는 API 를 못 받을 때의 대비용이다.
+  // API 가 주말과 겹친 날은 빼고 실제 쉬는 평일(대체공휴일)을 주므로 여기도 그대로 둔다.
   const LUNAR_HOLIDAYS = {
-    '2025-01-29':'설날', '2025-01-30':'설날', '2025-01-31':'설날',
-    '2025-05-05':'부처님오신날', '2025-10-06':'추석', '2025-10-07':'추석', '2025-10-08':'추석',
-    '2026-02-17':'설날', '2026-02-18':'설날', '2026-02-19':'설날',
-    '2026-05-14':'부처님오신날', '2026-09-26':'추석', '2026-09-27':'추석', '2026-09-28':'추석',
-    '2027-02-06':'설날', '2027-02-07':'설날', '2027-02-08':'설날',
-    '2027-05-03':'부처님오신날', '2027-10-16':'추석', '2027-10-17':'추석', '2027-10-18':'추석',
-    '2028-02-24':'설날', '2028-02-25':'설날', '2028-02-26':'설날',
-    '2028-05-22':'부처님오신날', '2028-10-03':'추석', '2028-10-04':'추석', '2028-10-05':'추석'
+    '2025-01-27':'임시공휴일', '2025-01-28':'설날', '2025-01-29':'설날', '2025-01-30':'설날', '2025-03-03':'3·1절 대체공휴일',
+    '2025-05-06':'부처님오신날 대체공휴일', '2025-06-03':'대통령 선거일', '2025-10-06':'추석', '2025-10-07':'추석', '2025-10-08':'추석 대체공휴일',
+    '2026-02-16':'설날', '2026-02-17':'설날', '2026-02-18':'설날', '2026-03-02':'3·1절 대체공휴일',
+    '2026-05-25':'부처님오신날 대체공휴일', '2026-06-03':'지방 선거일', '2026-08-17':'광복절 대체공휴일',
+    '2026-09-24':'추석', '2026-09-25':'추석', '2026-09-26':'추석', '2026-10-05':'개천절 대체공휴일',
+    '2027-02-06':'설날', '2027-02-08':'설날', '2027-02-09':'설날 대체공휴일', '2027-05-03':'노동절 대체공휴일',
+    '2027-05-13':'부처님오신날', '2027-07-19':'제헌절 대체공휴일', '2027-08-16':'광복절 대체공휴일',
+    '2027-09-14':'추석', '2027-09-15':'추석', '2027-09-16':'추석', '2027-10-04':'개천절 대체공휴일',
+    '2027-10-11':'한글날 대체공휴일', '2027-12-27':'성탄절 대체공휴일',
+    '2028-01-26':'설날', '2028-01-27':'설날', '2028-01-28':'설날', '2028-04-12':'국회의원 선거일',
+    '2028-05-02':'부처님오신날', '2028-10-02':'추석', '2028-10-04':'추석', '2028-10-05':'추석'
   };
 
   function fmt(date){
@@ -205,10 +215,12 @@
 
   function getHolidayInfo(date){
     const ymd = fmt(date);
-    if (COMPANY_HOLIDAYS[ymd]) return { name: COMPANY_HOLIDAYS[ymd], type: 'company' };
-    if (LUNAR_HOLIDAYS[ymd]) return { name: LUNAR_HOLIDAYS[ymd], type: 'legal' };
     const monthDate = `${String(date.getMonth() + 1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
+    if (COMPANY_HOLIDAYS[monthDate]) return { name: COMPANY_HOLIDAYS[monthDate], type: 'company' };
+    if (LUNAR_HOLIDAYS[ymd]) return { name: LUNAR_HOLIDAYS[ymd], type: 'legal' };
     if (FIXED_PUBLIC_HOLIDAYS[monthDate]) return { name: FIXED_PUBLIC_HOLIDAYS[monthDate], type: 'legal' };
+    const since = FIXED_PUBLIC_HOLIDAYS_SINCE[monthDate];
+    if (since && date.getFullYear() >= since.from) return { name: since.name, type: 'legal' };
     if (stateHolidayMap[ymd]) return { name: stateHolidayMap[ymd], type: 'legal' };
     return null;
   }
@@ -217,6 +229,18 @@
   function isWeekendOrHoliday(date){
     const day = date.getDay();
     return day === 0 || day === 6 || !!getHolidayInfo(date);
+  }
+
+  // 신청 기준일(2026-12-30 사용자 결정): 근무표 달의 전달 lockDay일(기본 25일) 12:00(한국 시간).
+  // 그날이 토·일·공휴일·회사 휴일이면 그 전 근무일 12:00 이다. 이 시각 전에 낸 휴가는 대근이 바로 확정되고,
+  // 이후는 담당자 승인이 필요하다. 화면·서버 검증(security.js)·월간 메일이 모두 이 함수를 쓴다.
+  // at 은 한국 시간 정오의 절대 시각(ms)이라 PC 시간대와 상관없다. date 는 'YYYY-MM-DD'.
+  const DEADLINE_HOUR_KST = 12;
+  function applicationDeadline(year, monthIndex, lockDay = 25){
+    const lastDay = new Date(year, monthIndex, 0).getDate();
+    const date = new Date(year, monthIndex - 1, Math.min(Math.max(Number(lockDay) || 25, 1), lastDay));
+    while (isWeekendOrHoliday(date)) date.setDate(date.getDate() - 1);
+    return { date: fmt(date), at: Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), DEADLINE_HOUR_KST - 9) };
   }
 
   function baseShift(empId, date){
@@ -341,6 +365,37 @@
     if (sh === '대일' || sh === '대근') return 'sub';
     if ((sh === '야' || sh === '조') && isSubstituteShift(empId, date)) return 'sub';
     return !sh || isStandardShift(sh) ? '' : 'custom';
+  }
+
+  // 엑셀 양식(excel-export.js)에 넣을 한 달 근무. [엑셀] 버튼·월 확정 스냅샷(화면)과
+  // 수시 엑셀 백업(서버 backup.js)이 같은 데이터를 쓰도록 여기 둔다. includeDayWorkers=false 이면 일근 줄을 뺀다(PDF).
+  function excelPayload(year, monthIndex, { includeDayWorkers = true, approvalNames = [] } = {}){
+    const groups = { NC: [], TC: [], dispatch: [] };
+    scheduleGroups(getActiveStaff(year, monthIndex), year, monthIndex).forEach(group => { groups[group.pdfIgnore ? 'dispatch' : group.label] = group.staff; });
+    if (groups.NC.length > 20) throw new Error('NC 교대근무 인원이 너무 많습니다(최대 20명). 직원 구성을 확인해 주세요.');
+    const dates = Array.from({length:new Date(year, monthIndex + 1, 0).getDate()}, (_, i) => new Date(year, monthIndex, i + 1));
+    const row = emp => {
+      const shifts = [], kinds = [], spans = [];
+      dates.forEach((date, i) => {
+        if (!emp.scheduleDays.includes(date.getDate())) { shifts.push(''); kinds.push(''); return; }
+        const sh = effectiveShift(emp.id, date) || '';
+        const kind = shiftKind(emp.id, date, sh);
+        shifts.push(sh); kinds.push(kind);
+        // 범위 병합(경조휴가 등)은 엑셀에서도 한 칸으로 합친다.
+        const range = getScheduleRange(emp.id, date);
+        if (!range) return;
+        const last = spans[spans.length - 1];
+        if (last && last.range === range && last.end === i) last.end = i + 1;
+        else spans.push({ range, start: i + 1, end: i + 1, label: sh, kind: kind || 'custom' });
+      });
+      return { name: emp.name, shifts, kinds, spans: spans.map(({ range, ...span }) => span) };
+    };
+    return {
+      payload: {year, month:monthIndex + 1, holidays:dates.map(date => !!getHolidayInfo(date)),
+        staff:groups.NC.map(row), tcStaff:groups.TC.map(row), dayStaff:includeDayWorkers ? groups.dispatch.map(row) : [],
+        approvalNames:approvalNames.slice(0, 2).map(name => String(name || ''))},
+      excluded: includeDayWorkers ? 0 : groups.dispatch.length
+    };
   }
 
   function isSubstituteShift(empId, date){

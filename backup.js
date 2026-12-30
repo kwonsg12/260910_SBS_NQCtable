@@ -4,6 +4,9 @@
 //      BACKUP_KEEP_DAYS(기본 30일)보다 오래된 사본은 지운다.
 //   2) 월 근무표 확정본: BACKUP_DIR/monthly/YYYY-MM_확정N차_YYYYMMDD-HHMM.xlsx (+ 같은 이름의 .json)
 //      확정이 승인되는 순간 만든다. 엑셀은 화면 [엑셀] 버튼과 같은 양식이며, 지우지 않는다.
+//   3) 수시 엑셀(2026-12-30): BACKUP_DIR/latest/YYYY-MM_근무표.xlsx — 이번 달·다음 달 두 파일
+//      저장·승인 결정·본인 취소가 있을 때마다(확정 전·후 상관없이) 서버가 근무표를 계산해 덮어쓴다.
+//      근무 내용이 그대로면 다시 쓰지 않는다. 엑셀에서 파일을 열어 둔 동안은 쓰지 못하고 다음 변경 때 다시 쓴다.
 //
 // 실행: 서버(server.js)가 startBackupScheduler() 로 자동 실행한다.
 //       지금 바로 DB 사본을 만들려면: npm run backup
@@ -86,6 +89,74 @@ async function saveMonthlyBackup(version, { dir = backupDir(), createWorkbook = 
   return files;
 }
 
+function monthKeys(now) {
+  const today = kst(now).date;
+  const y = +today.slice(0, 4), m = +today.slice(5, 7);
+  const next = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+  return { today, months: [today.slice(0, 7), next] };
+}
+
+// 지금 저장된 상태로 이번 달·다음 달 엑셀을 latest/ 에 덮어쓴다. 쓴 파일 경로 목록을 돌려준다.
+// written: 월별 마지막으로 쓴 근무 데이터(JSON) — 같으면 건너뛴다.
+async function saveLatestBackup(state, { dir = backupDir(), now = new Date(), policy, written = new Map(),
+  createWorkbook = require('./excel-export').createWorkbook, createSchedule = require('./schedule-mail-grid').createSchedule } = {}) {
+  if (!state?.employees?.length) return [];
+  const latestDir = path.join(dir, 'latest');
+  fs.mkdirSync(latestDir, { recursive: true });
+  const { today, months } = monthKeys(now);
+  const schedule = createSchedule(state, today, policy || today);
+  const approvalNames = (Array.isArray(state.settings?.approvalLines) ? state.settings.approvalLines : []).map(line => line?.name || '');
+  const files = [];
+  for (const month of months) {
+    const file = path.join(latestDir, `${month}_근무표.xlsx`);
+    const payload = schedule.excelPayload(+month.slice(0, 4), +month.slice(5, 7) - 1, { approvalNames });
+    const key = JSON.stringify(payload);
+    if (written.get(month) === key && fs.existsSync(file)) continue;
+    const temp = file + '.tmp';
+    fs.writeFileSync(temp, await createWorkbook(payload));
+    try {
+      fs.renameSync(temp, file);
+    } catch (error) {
+      fs.rmSync(temp, { force: true });
+      throw Object.assign(new Error(`${path.basename(file)} 을(를) 덮어쓰지 못했습니다(엑셀에서 열려 있으면 닫아 주세요): ${error.message}`), { cause: error });
+    }
+    written.set(month, key);
+    files.push(file);
+  }
+  return files;
+}
+
+// 변경이 몰려도 몇 초 모았다가 한 번만 쓴다. 서버 시작 때와 1시간마다(달이 바뀌는 것 대비)도 확인한다.
+function createLatestBackup({ getState, policy, dir = backupDir(), delayMs = 3000 }) {
+  const written = new Map();
+  let timer = null, running = false, rerun = false;
+  async function run() {
+    if (running) { rerun = true; return; }
+    running = true;
+    try {
+      const files = await saveLatestBackup(getState()?.state, { dir, policy, written });
+      if (files.length) console.log(`[백업] 수시 엑셀 저장 → ${files.map(f => path.basename(f)).join(', ')}`);
+    } catch (error) {
+      console.error('[백업] 수시 엑셀 저장 실패:', error.message);
+    } finally {
+      running = false;
+      if (rerun) { rerun = false; wake(); }
+    }
+  }
+  function wake() {
+    if (timer) return;
+    timer = setTimeout(() => { timer = null; run(); }, delayMs);
+    timer.unref?.();
+  }
+  return {
+    wake, run,
+    start() {
+      run();
+      setInterval(wake, 60 * 60 * 1000).unref?.();
+    }
+  };
+}
+
 function startBackupScheduler({ backupTo }) {
   const time = backupTime();
   const dir = backupDir();
@@ -101,10 +172,10 @@ function startBackupScheduler({ backupTo }) {
   run('서버 시작');
   const timer = setInterval(() => { if (kst().time >= time) run('정기'); }, 10 * 60 * 1000);
   timer.unref?.();
-  console.log(`로컬 백업: ${dir} — 매일 ${time}(한국 시간) DB 사본(${keepDays()}일 보관), 월 확정 승인 시 엑셀`);
+  console.log(`로컬 백업: ${dir} — 매일 ${time}(한국 시간) DB 사본(${keepDays()}일 보관), 월 확정 승인 시 엑셀, 변경 시 latest/ 엑셀 덮어쓰기`);
 }
 
-module.exports = { runDailyBackup, saveMonthlyBackup, startBackupScheduler, kst, backupDir };
+module.exports = { runDailyBackup, saveMonthlyBackup, saveLatestBackup, createLatestBackup, startBackupScheduler, kst, backupDir };
 
 if (require.main === module) {
   const { backupTo } = require('./db');
